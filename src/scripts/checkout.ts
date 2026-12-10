@@ -6,6 +6,10 @@
 //     failed    -> show error (payment.failed event)
 //     dismissed -> show "cancelled"
 //
+//   click Subscribe -> POST /api/subscription/create   (401 -> /login?next=here)
+//     -> open Razorpay modal with subscription_id (not order_id)
+//     success -> POST /api/subscription/verify -> /account
+//
 // This script ships in the STATIC client (dist/client). It only talks to the
 // Node server through fetch(), so the page can be hosted by any web server.
 
@@ -49,7 +53,7 @@ async function postJSON(url: string, body: unknown) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error ?? `Request failed (${res.status})`), { status: res.status });
   return data;
 }
 
@@ -114,6 +118,72 @@ async function buy(button: HTMLButtonElement) {
     button.disabled = false;
   }
 }
+
+// ---- Backdrop Pass (subscription) ------------------------------------------
+
+async function subscribe(button: HTMLButtonElement) {
+  if (!window.Razorpay) {
+    showStatus('error', 'Could not load Razorpay Checkout. Check your connection and try again.');
+    return;
+  }
+
+  button.disabled = true;
+  showStatus('info', 'Preparing your subscription…');
+
+  try {
+    const sub = await postJSON(`${API}/api/subscription/create`, {});
+
+    const rzp = new window.Razorpay({
+      key: sub.key_id,
+      subscription_id: sub.subscription_id, // instead of order_id; amount comes from the plan
+      name: 'Backdrop',
+      description: `${sub.plan.name} (${sub.plan.period})`,
+      prefill: { email: sub.email },
+      theme: { color: '#fbbf24' },
+
+      // First payment / mandate done. Renewals are reported by webhooks, not here.
+      handler: async (resp: { razorpay_payment_id: string; razorpay_subscription_id: string; razorpay_signature: string }) => {
+        showStatus('info', 'Verifying subscription…');
+        try {
+          await postJSON(`${API}/api/subscription/verify`, resp);
+          location.href = '/account';
+        } catch (err) {
+          showStatus('error', `Subscription could not be verified: ${(err as Error).message}`);
+          button.disabled = false;
+        }
+      },
+
+      modal: {
+        ondismiss: () => {
+          button.disabled = false;
+          if (!statusEl.textContent?.startsWith('Payment failed')) {
+            showStatus('info', 'Subscription not started. You have not been charged.');
+          }
+        },
+      },
+    });
+
+    rzp.on('payment.failed', (resp: { error: { description?: string; reason?: string } }) => {
+      showStatus('error', `Payment failed: ${resp.error.description ?? resp.error.reason ?? 'unknown error'}`);
+    });
+
+    statusEl.className = 'hidden';
+    statusEl.textContent = '';
+    rzp.open();
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    if (e.status === 401) {
+      location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
+      return;
+    }
+    showStatus(e.status === 409 ? 'success' : 'error', e.message, e.status === 409 ? { href: '/account', label: 'Go to your account' } : undefined);
+    button.disabled = false;
+  }
+}
+
+document.querySelectorAll<HTMLButtonElement>('button[data-subscribe]').forEach((btn) => {
+  btn.addEventListener('click', () => subscribe(btn));
+});
 
 document.querySelectorAll<HTMLButtonElement>('button[data-buy]').forEach((btn) => {
   btn.addEventListener('click', () => buy(btn));

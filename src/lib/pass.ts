@@ -1,0 +1,136 @@
+// Backdrop Pass: ₹99/month subscription that unlocks every wallpaper.
+//
+//   plan          created once (env RAZORPAY_PASS_PLAN_ID, or via API on first use)
+//   subscription  one per user; Razorpay is the source of truth, our DB mirrors it
+//   access        isEntitled(sub): status active/authenticated/pending and period not over
+import { RAZORPAY_PASS_PLAN_ID } from 'astro:env/server';
+import { getDb, getMeta, now, setMeta } from './db';
+import { razorpay } from './razorpay';
+import type { User } from './auth';
+import type { Subscriptions } from 'razorpay/dist/types/subscriptions';
+
+export const PASS = {
+  name: 'Backdrop Pass',
+  description: 'Unlimited 4K wallpaper downloads',
+  amountPaise: 9900,
+  currency: 'INR',
+  period: 'monthly' as const,
+  interval: 1,
+  totalCount: 12, // number of billing cycles; Razorpay requires a finite count
+};
+
+export interface SubscriptionRow {
+  id: string;
+  user_id: number;
+  plan_id: string;
+  status: string;
+  current_end: number | null;
+  cancel_at_period_end: number;
+  updated_at: number;
+}
+
+// Razorpay statuses, simplified:
+//   created        -> checkout not completed yet
+//   authenticated  -> mandate set up, first charge pending/scheduled
+//   active         -> paid for the current period
+//   pending        -> a renewal charge failed; Razorpay is retrying (we keep access as grace)
+//   halted         -> retries exhausted (no access)
+//   cancelled / completed / expired / paused -> no access (except until current_end after a cancel)
+const ACCESS_STATES = new Set(['authenticated', 'active', 'pending']);
+const REUSABLE_STATES = new Set(['created']); // unpaid checkout we can reopen
+
+export function isEntitled(sub: SubscriptionRow | null | undefined): boolean {
+  if (!sub) return false;
+  if (ACCESS_STATES.has(sub.status)) return true; // Razorpay moves the status on when a period lapses
+  // Safety net: cancelled at period end but the paid period is not over yet
+  return sub.status === 'cancelled' && sub.cancel_at_period_end === 1 && (sub.current_end ?? 0) > now();
+}
+
+export function getLatestSubscription(userId: number): SubscriptionRow | null {
+  return (
+    (getDb()
+      .prepare('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(userId) as SubscriptionRow | undefined) ?? null
+  );
+}
+
+export function getSubscription(id: string): SubscriptionRow | null {
+  return (getDb().prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as SubscriptionRow | undefined) ?? null;
+}
+
+// ---- Plan --------------------------------------------------------------------
+let planIdPromise: Promise<string> | undefined;
+
+export function getPassPlanId(): Promise<string> {
+  planIdPromise ??= (async () => {
+    if (RAZORPAY_PASS_PLAN_ID) return RAZORPAY_PASS_PLAN_ID;
+    const stored = getMeta('pass_plan_id');
+    if (stored) return stored;
+    const plan = await razorpay.plans.create({
+      period: PASS.period,
+      interval: PASS.interval,
+      item: { name: PASS.name, amount: PASS.amountPaise, currency: PASS.currency, description: PASS.description },
+      notes: { app: 'backdrop' },
+    });
+    setMeta('pass_plan_id', plan.id);
+    console.info(`[pass] created plan ${plan.id}. Set RAZORPAY_PASS_PLAN_ID=${plan.id} to pin it.`);
+    return plan.id;
+  })().catch((err) => {
+    planIdPromise = undefined; // allow retry after a failure
+    throw err;
+  });
+  return planIdPromise;
+}
+
+// ---- Subscription lifecycle ----------------------------------------------------
+
+export class AlreadySubscribedError extends Error {}
+
+// Returns a subscription id to open checkout with.
+export async function createOrReuseSubscription(user: User): Promise<string> {
+  const latest = getLatestSubscription(user.id);
+  if (isEntitled(latest)) throw new AlreadySubscribedError('You already have an active Backdrop Pass.');
+  if (latest && REUSABLE_STATES.has(latest.status)) return latest.id;
+
+  const sub = await razorpay.subscriptions.create({
+    plan_id: await getPassPlanId(),
+    total_count: PASS.totalCount,
+    customer_notify: 1, // Razorpay emails/SMSes the customer about charges
+    notes: { userId: String(user.id), email: user.email }, // lets webhooks map sub -> user
+  });
+  upsertFromRazorpay(sub, user.id);
+  return sub.id;
+}
+
+type RazorpaySub = Subscriptions.RazorpaySubscription;
+
+function upsertFromRazorpay(sub: RazorpaySub, userId: number): void {
+  getDb()
+    .prepare(
+      `INSERT INTO subscriptions (id, user_id, plan_id, status, current_end, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status = excluded.status, current_end = excluded.current_end,
+                                     updated_at = excluded.updated_at`,
+    )
+    .run(sub.id, userId, sub.plan_id, sub.status, sub.current_end ?? null, now());
+}
+
+// Pull the subscription from Razorpay and mirror it. Called after checkout,
+// after cancel, and for every subscription webhook. Re-fetching (instead of
+// applying the webhook payload) makes out-of-order/duplicate events harmless.
+export async function syncSubscription(subscriptionId: string): Promise<SubscriptionRow | null> {
+  const sub = await razorpay.subscriptions.fetch(subscriptionId);
+  const userId = getSubscription(sub.id)?.user_id ?? Number(sub.notes?.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    console.warn(`[pass] ${sub.id} has no known user; ignoring`);
+    return null;
+  }
+  upsertFromRazorpay(sub, userId);
+  return getSubscription(sub.id);
+}
+
+export async function cancelAtPeriodEnd(sub: SubscriptionRow): Promise<SubscriptionRow | null> {
+  await razorpay.subscriptions.cancel(sub.id, true); // cancel_at_cycle_end = 1
+  getDb().prepare('UPDATE subscriptions SET cancel_at_period_end = 1 WHERE id = ?').run(sub.id);
+  return syncSubscription(sub.id);
+}

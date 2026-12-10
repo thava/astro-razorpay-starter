@@ -33,6 +33,15 @@ export default defineConfig({
       RAZORPAY_KEY_ID: envField.string({ context: 'server', access: 'secret' }),
       RAZORPAY_KEY_SECRET: envField.string({ context: 'server', access: 'secret' }),
 
+      // Webhook secret set in Dashboard -> Webhooks. Empty = /api/razorpay-webhook answers 503.
+      RAZORPAY_WEBHOOK_SECRET: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
+      // Backdrop Pass plan (plan_xxx). Empty = created via API on first use and remembered in the DB.
+      RAZORPAY_PASS_PLAN_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
+      // SQLite file location (users, sessions, subscriptions).
+      DATA_DIR: envField.string({ context: 'server', access: 'secret', optional: true, default: './data' }),
+      // Public origin used in magic-link emails, e.g. https://shop.example.com. Empty = request origin.
+      SITE_URL: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
+
       // Comma-separated origins allowed to call /api cross-origin (CORS).
       // Leave empty when the web server proxies /api on the same origin (recommended).
       ALLOWED_ORIGINS: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),

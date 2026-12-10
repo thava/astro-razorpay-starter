@@ -26,6 +26,19 @@ export function isValidPaymentSignature(orderId: string, paymentId: string, sign
   return safeEqual(expected, signature);
 }
 
+// Subscription checkout signature (NOTE the reversed order vs. orders):
+//   expected = HMAC_SHA256(payment_id + "|" + subscription_id, KEY_SECRET)
+export function isValidSubscriptionSignature(paymentId: string, subscriptionId: string, signature: string): boolean {
+  const expected = hmacHex(`${paymentId}|${subscriptionId}`, RAZORPAY_KEY_SECRET);
+  return safeEqual(expected, signature);
+}
+
+// Webhook signature: HMAC over the RAW request body with the WEBHOOK secret
+// (configured in the Dashboard; not the API key secret).
+export function isValidWebhookSignature(rawBody: string, signature: string, webhookSecret: string): boolean {
+  return safeEqual(hmacHex(rawBody, webhookSecret), signature);
+}
+
 // ---- Download tokens ---------------------------------------------------
 // A stateless, signed token handed out after a verified payment:
 //   base64url({ p: productId, o: orderId, exp }) + "." + HMAC(payload)
@@ -59,6 +72,10 @@ export function razorpayErrorStatus(err: unknown): { status: number; message: st
   const e = err as { statusCode?: number; error?: { description?: string } };
   if (e?.statusCode === 401) {
     return { status: 401, message: 'Razorpay authentication failed. Check RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET.' };
+  }
+  // 4xx from Razorpay = the request was rejected (bad state/params): pass it on as 400.
+  if (e?.statusCode && e.statusCode >= 400 && e.statusCode < 500) {
+    return { status: 400, message: e.error?.description ?? 'Request rejected by the payment provider.' };
   }
   return { status: 500, message: e?.error?.description ?? 'Payment provider error. Please try again.' };
 }

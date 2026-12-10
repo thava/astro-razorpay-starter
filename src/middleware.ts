@@ -1,7 +1,9 @@
-// Runs only for on-demand routes (the Node server). Prerendered pages never reach it.
-// Adds CORS for /api/* when the static client is hosted on a different origin.
+// Runs only for on-demand routes (the Node server). Prerendered pages skip it.
+//   1. loads the logged-in user from the bd_session cookie -> locals.user
+//   2. adds CORS for /api/* when the static client is on a different origin
 import { defineMiddleware } from 'astro:middleware';
 import { ALLOWED_ORIGINS } from 'astro:env/server';
+import { getSessionUser, SESSION_COOKIE } from './lib/auth';
 
 const allowed = new Set(
   ALLOWED_ORIGINS.split(',')
@@ -9,7 +11,12 @@ const allowed = new Set(
     .filter(Boolean),
 );
 
-export const onRequest = defineMiddleware(async ({ request, url }, next) => {
+export const onRequest = defineMiddleware(async (context, next) => {
+  if (context.isPrerendered) return next(); // build time: no request, no cookies
+
+  const { request, url, cookies, locals } = context;
+  locals.user = getSessionUser(cookies.get(SESSION_COOKIE)?.value);
+
   if (!url.pathname.startsWith('/api/')) return next();
 
   const origin = request.headers.get('Origin');

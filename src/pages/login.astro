@@ -1,0 +1,33 @@
+---
+// Static page. The form posts to /api/auth/request-link via src/scripts/login.ts.
+import Layout from '../layouts/Layout.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+---
+
+<Layout title="Sign in · Backdrop">
+  <SiteHeader />
+  <main class="mx-auto max-w-md px-6 py-16">
+    <h1 class="text-3xl font-bold tracking-tight">Sign in</h1>
+    <p class="mt-2 text-stone-400">We'll email you a sign-in link. No password needed.</p>
+
+    <form id="login-form" class="mt-8 space-y-4">
+      <input
+        name="email"
+        type="email"
+        required
+        autocomplete="email"
+        placeholder="you@example.com"
+        class="w-full rounded-xl border border-stone-700 bg-stone-900 px-4 py-3 outline-none focus:border-amber-400"
+      />
+      <button
+        type="submit"
+        class="w-full cursor-pointer rounded-full bg-amber-400 px-6 py-3 font-semibold text-stone-950 hover:bg-amber-300 disabled:opacity-60"
+      >
+        Email me a link
+      </button>
+    </form>
+
+    <div id="login-status" role="status" aria-live="polite" class="mt-6 hidden rounded-xl border px-5 py-4 text-sm"></div>
+  </main>
+  <script src="../scripts/login.ts"></script>
+</Layout>

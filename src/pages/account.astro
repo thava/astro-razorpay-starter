@@ -1,0 +1,97 @@
+---
+// /account: server-rendered on every request (needs the session cookie).
+import Layout from '../layouts/Layout.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import { formatINR, wallpapers } from '../lib/products';
+import { getLatestSubscription, isEntitled, PASS } from '../lib/pass';
+
+export const prerender = false;
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect('/login?next=/account', 303);
+
+const sub = getLatestSubscription(user.id);
+const entitled = isEntitled(sub);
+const fmtDate = (unix: number | null | undefined) =>
+  unix ? new Date(unix * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+---
+
+<Layout title="Account · Backdrop">
+  <SiteHeader />
+  <main class="mx-auto max-w-4xl px-6 py-12">
+    <div class="flex items-center justify-between gap-4">
+      <div>
+        <h1 class="text-3xl font-bold tracking-tight">Your account</h1>
+        <p class="mt-1 text-stone-400">{user.email}</p>
+      </div>
+      <button data-logout type="button" class="cursor-pointer text-sm text-stone-400 underline underline-offset-4 hover:text-white">
+        Sign out
+      </button>
+    </div>
+
+    <div id="status" role="status" aria-live="polite" class="mt-8 hidden rounded-xl border px-5 py-4 text-sm"></div>
+
+    <section class="mt-8 rounded-2xl border border-stone-800 bg-stone-900/60 p-6">
+      <h2 class="text-xl font-semibold">{PASS.name}</h2>
+      {
+        entitled && sub ? (
+          <div class="mt-2 text-sm text-stone-300">
+            <p>
+              Status: <span class="font-semibold text-emerald-400">{sub.status}</span>
+              {sub.cancel_at_period_end ? (
+                <> · ends {fmtDate(sub.current_end)}, no further charges</>
+              ) : (
+                <> · renews {fmtDate(sub.current_end)} at {formatINR(PASS.amountPaise)}</>
+              )}
+            </p>
+            {!sub.cancel_at_period_end && (
+              <button data-cancel type="button" class="mt-4 cursor-pointer rounded-full border border-stone-600 px-4 py-1.5 hover:border-red-400 hover:text-red-300">
+                Cancel at period end
+              </button>
+            )}
+          </div>
+        ) : (
+          <div class="mt-2 text-sm text-stone-300">
+            <p>
+              {sub ? `Status: ${sub.status}. ` : ''}Get every wallpaper for {formatINR(PASS.amountPaise)}/month.
+            </p>
+            <button
+              data-subscribe
+              type="button"
+              class="mt-4 cursor-pointer rounded-full bg-amber-400 px-5 py-2 font-semibold text-stone-950 hover:bg-amber-300 disabled:opacity-60"
+            >
+              Subscribe {formatINR(PASS.amountPaise)}/mo
+            </button>
+          </div>
+        )
+      }
+    </section>
+
+    {
+      entitled && (
+        <section class="mt-10">
+          <h2 class="text-lg font-semibold">Your downloads</h2>
+          <ul class="mt-4 grid gap-4 sm:grid-cols-2">
+            {wallpapers.map((w) => (
+              <li class="flex items-center gap-4 rounded-xl border border-stone-800 p-3">
+                <img src={`/preview/${w.id}.svg`} alt="" width="128" height="72" class="rounded-lg" />
+                <div class="flex-1">
+                  <p class="font-medium">{w.title}</p>
+                  <a href={`/api/download/${w.id}`} class="text-sm text-amber-400 underline underline-offset-4">
+                    Download 4K
+                  </a>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )
+    }
+  </main>
+
+  <script is:inline src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
+  <script src="../scripts/checkout.ts"></script>
+  <script src="../scripts/account.ts"></script>
+</Layout>

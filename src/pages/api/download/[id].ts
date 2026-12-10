@@ -1,19 +1,25 @@
-// GET /api/download/:id?token=...
-// Serves the full-resolution wallpaper. Requires a valid download token
-// for this product (from /api/verify-payment).
 import type { APIRoute } from 'astro';
 
 export const prerender = false; // runs on the Node server
+
+// GET /api/download/:id[?token=...]
+// Serves the full-resolution wallpaper when EITHER
+//   - token is a valid one-time-purchase token for this product, OR
+//   - the logged-in user has an active Backdrop Pass.
 import { findWallpaper } from '../../../lib/products';
 import { readDownloadToken } from '../../../lib/razorpay';
+import { getLatestSubscription, isEntitled } from '../../../lib/pass';
 import { renderWallpaperSvg } from '../../../lib/wallpaper-svg';
 
-export const GET: APIRoute = ({ params, url }) => {
+export const GET: APIRoute = ({ params, url, locals }) => {
   const product = findWallpaper(params.id);
-  const grant = readDownloadToken(url.searchParams.get('token') ?? '');
-
   if (!product) return new Response('Not found', { status: 404 });
-  if (!grant || grant.productId !== product.id) {
+
+  const grant = readDownloadToken(url.searchParams.get('token') ?? '');
+  const viaPurchase = grant?.productId === product.id;
+  const viaPass = !!locals.user && isEntitled(getLatestSubscription(locals.user.id));
+
+  if (!viaPurchase && !viaPass) {
     return new Response('Invalid or expired download link.', { status: 403 });
   }
 

@@ -1,8 +1,13 @@
 # Backdrop: Astro + Razorpay starter
 
-A small shop for curated wallpapers that shows how to wire up **Razorpay Standard Checkout** in
-Astro 7, using the Node adapter and Tailwind 4. After a verified payment, a signed link unlocks the full 4K
-download. No database is needed.
+A small shop for curated wallpapers that shows how to wire up **Razorpay** in Astro 7, using the
+Node adapter and Tailwind 4. It has two ways to pay:
+
+- **One-time purchase** (Standard Checkout with orders). A signed link unlocks the 4K download. No database.
+- **Backdrop Pass** (Subscriptions, ₹99/month). Every download, with magic-link login, SQLite
+  (built into Node) and webhooks.
+
+**Read [`design-doc.md`](design-doc.md)** for the full design and implementation guide.
 
 The build splits cleanly in two, so the page can be hosted by any web server:
 
@@ -21,7 +26,11 @@ pnpm dev                 # http://localhost:4321
 
 Test payment: card `4100 2800 0000 1007`, CVV `123`, any future expiry. UPI: `test@razorpay`.
 
-## Flow
+Backdrop Pass in dev: click **Subscribe**, sign in (the magic link is shown on the page in dev and printed
+in the server log), then subscribe. Your Razorpay test account must have Subscriptions and a recurring
+payment method enabled. Renewals arrive by webhook; see design-doc.md §10 for the tunnel setup.
+
+## Flow (one-time purchase; see design-doc.md for the subscription flow)
 
 ```text
 browser                         server (Astro /api)                    Razorpay
@@ -51,7 +60,10 @@ GET /api/download/:id?token=… ──▶ 4K SVG (403 if the token is bad, expir
 | `src/pages/api/download/[id].ts` | `GET`: token-gated full-resolution file |
 | `src/pages/preview/[id].svg.ts` | Prerendered to `dist/client/preview/*.svg` |
 | `src/pages/purchase.astro` | SSR receipt page (`prerender = false`) |
-| `src/middleware.ts` | CORS for `/api/*` (only when `ALLOWED_ORIGINS` is set) |
+| `src/middleware.ts` | Session -> `locals.user`; CORS for `/api/*` |
+| `src/lib/db.ts`, `auth.ts`, `pass.ts` | SQLite, magic-link sessions, subscription logic |
+| `src/pages/api/subscription/*`, `razorpay-webhook.ts` | Pass: create, verify, cancel, webhooks |
+| `src/pages/login.astro`, `account.astro` | Login (static), account + downloads (SSR) |
 | `deploy/nginx.conf` | Production nginx: static first, Node fallback |
 | `src/pages/index.astro` | Gallery page |
 | `src/scripts/checkout.ts` | Browser flow (no secrets) |
@@ -103,7 +115,9 @@ location @node    { proxy_pass http://backdrop_node; }      # SSR pages (/purcha
 
 New SSR pages need no nginx change: any path that is not a file on disk falls through to Node.
 
-**Separate API origin (CDN for the client, API elsewhere).**
+The Pass relies on a session cookie, so production should use the same-origin setup.
+
+**Separate API origin (one-time purchases only) (CDN for the client, API elsewhere).**
 
 ```sh
 PUBLIC_API_BASE_URL=https://api.example.com pnpm build      # inlined into dist/client at build time
