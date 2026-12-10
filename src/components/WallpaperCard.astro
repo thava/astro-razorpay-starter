@@ -1,0 +1,34 @@
+---
+import { formatINR, type Wallpaper } from '../lib/products';
+
+interface Props {
+  wallpaper: Wallpaper;
+}
+const { wallpaper: w } = Astro.props;
+---
+
+<article class="group overflow-hidden rounded-2xl border border-stone-800 bg-stone-900/60">
+  <img
+    src={`/preview/${w.id}.svg`}
+    alt={`Preview of ${w.title}`}
+    width="640"
+    height="360"
+    loading="lazy"
+    class="aspect-video w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+  />
+  <div class="flex items-end justify-between gap-4 p-5">
+    <div>
+      <h2 class="text-lg font-semibold">{w.title}</h2>
+      <p class="mt-1 text-sm text-stone-400">{w.description}</p>
+      <p class="mt-2 text-xs uppercase tracking-wider text-stone-500">3840 × 2160 · SVG</p>
+    </div>
+    <button
+      type="button"
+      data-buy
+      data-product-id={w.id}
+      class="shrink-0 cursor-pointer rounded-full bg-amber-400 px-5 py-2 text-sm font-semibold text-stone-950 transition hover:bg-amber-300 disabled:cursor-wait disabled:opacity-60"
+    >
+      Buy {formatINR(w.pricePaise)}
+    </button>
+  </div>
+</article>

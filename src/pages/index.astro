@@ -1,0 +1,33 @@
+---
+import Layout from '../layouts/Layout.astro';
+import WallpaperCard from '../components/WallpaperCard.astro';
+import { wallpapers } from '../lib/products';
+---
+
+<Layout>
+  <main class="mx-auto max-w-6xl px-6 py-16">
+    <header class="mb-12 max-w-2xl">
+      <p class="text-sm font-medium uppercase tracking-[0.2em] text-amber-400">Backdrop</p>
+      <h1 class="mt-3 text-4xl font-bold tracking-tight sm:text-5xl">Curated wallpapers for your screens</h1>
+      <p class="mt-4 text-stone-400">
+        Pay once and download the 4K original right away. This is a demo of Razorpay Standard Checkout in
+        <strong>test mode</strong>, so no real money moves.
+      </p>
+    </header>
+
+    <!-- Status banner: filled in by src/scripts/checkout.ts -->
+    <div id="status" role="status" aria-live="polite" class="mb-8 hidden rounded-xl border px-5 py-4 text-sm"></div>
+
+    <section class="grid gap-6 sm:grid-cols-2">
+      {wallpapers.map((w) => <WallpaperCard wallpaper={w} />)}
+    </section>
+
+    <footer class="mt-16 border-t border-stone-800 pt-6 text-xs text-stone-500">
+      Test card: 4100 2800 0000 1007 · CVV 123 · any future expiry · Test UPI: test@razorpay
+    </footer>
+  </main>
+
+  <!-- Razorpay Checkout library (opens the payment modal) -->
+  <script is:inline src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
+  <script src="../scripts/checkout.ts"></script>
+</Layout>
