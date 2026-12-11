@@ -8,12 +8,13 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "start": "node --env-file-if-exists=.env ./dist/server/entry.mjs",
+    "start": "node --env-file-if-exists=.env scripts/start.mjs",
     "preview": "astro preview",
     "check": "astro check",
     "astro": "astro",
     "webhooks": "node --env-file-if-exists=.env scripts/webhooks.ts",
-    "settlements": "node --env-file-if-exists=.env scripts/settlements.ts"
+    "settlements": "node --env-file-if-exists=.env scripts/settlements.ts",
+    "check:env": "node --env-file-if-exists=.env scripts/check-env.mjs"
   },
   "dependencies": {
     "@astrojs/node": "^11.2.0",

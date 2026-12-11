@@ -1,6 +1,7 @@
 # CI: type-check and build on every push and pull request.
-# Needs no secrets: prerendered pages don't touch Razorpay, and server-only
-# variables (keys, webhook secret) are read at runtime, not at build time.
+# Needs no secrets: keys are read by the server at runtime and never baked into the build.
+# The build therefore ends with a "RAZORPAY SECRETS MISSING" warning (and a ::warning annotation);
+# that is expected here. A deployment without them fails at `pnpm start`.
 name: CI
 
 on:

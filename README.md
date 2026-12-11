@@ -15,7 +15,7 @@ The build splits cleanly in two, so the page can be hosted by any web server:
 
 ```text
 dist/client/   static: index.html, preview/*.svg, _astro/* (hashed)   -> nginx / Caddy / CDN
-dist/server/   node dist/server/entry.mjs: /api/* + SSR pages (/purchase) -> pnpm start
+dist/server/   Node app: /api/* + SSR pages (/account, /purchase)                 -> pnpm start
 ```
 
 ## Quick start
@@ -24,6 +24,7 @@ dist/server/   node dist/server/entry.mjs: /api/* + SSR pages (/purchase) -> pnp
 pnpm install
 cp .env.example .env     # put in your Razorpay TEST keys
 pnpm dev                 # http://localhost:4321
+pnpm check:env           # preflight: secrets, test/live mode, config values (--online verifies the keys)
 ```
 
 Test payments (test mode, mock bank page → Success): one-time card `4100 2800 0000 1007`; subscriptions need a
@@ -126,7 +127,7 @@ export const prerender = false;   // src/pages/api/**, src/pages/purchase.astro
 
 ```sh
 pnpm build
-HOST=127.0.0.1 PORT=4321 pnpm start          # Node: dist/server/entry.mjs
+HOST=127.0.0.1 PORT=4321 pnpm start          # scripts/start.mjs: refuses to start without Razorpay keys + webhook secret
 rsync -a dist/client/ /srv/backdrop/dist/client/   # web server root
 ```
 

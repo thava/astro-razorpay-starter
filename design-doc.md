@@ -28,7 +28,7 @@ The build splits into a static part and a server part:
 dist/client/   prerendered: index.html, login/index.html, preview/*.svg, _astro/*
                -> any web server or CDN
 dist/server/   entry.mjs: /api/*, /purchase, /account (on-demand)
-               -> node dist/server/entry.mjs  (pnpm start)
+               -> pnpm start  (scripts/start.mjs: key check, then dist/server/entry.mjs)
 ```
 
 The rule that decides where a route goes:
@@ -122,10 +122,67 @@ ALLOWED_ORIGINS          optional  server  CORS allowlist for /api/* (separate c
 PUBLIC_API_BASE_URL      optional  client  inlined at BUILD time; '' = same origin
 ```
 
-`RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are optional in the schema so that `pnpm build` (prerendering)
-needs no keys, e.g. in CI. `src/lib/razorpay.ts` requires them as soon as the server talks to Razorpay;
-without them, payment routes fail with "RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set". Prerendered
-pages import only key-free modules (`products.ts`, `pass-plan.ts`).
+**Razorpay secrets are a runtime concern.** Server secrets are read when the server starts; the build
+output never contains them, so a build made without keys is identical to one made with keys (one
+artifact can be deployed with test or live `.env`). A server *running* without them is useless,
+so that is the only hard stop: a build only warns, and a deployment fails at `pnpm start`:
+
+```text
+                           RAZORPAY_KEY_ID / _SECRET          RAZORPAY_WEBHOOK_SECRET
+pnpm build / pnpm dev      ⚠ warning box                      ⚠ warning box (what stops working)
+                           (+ "::warning" annotation when GITHUB_ACTIONS is set)
+pnpm start                 ✖ refuses to start, exit 1         ✖ refuses to start, exit 1
+override for pnpm start    ALLOW_NO_RAZORPAY_KEYS=1: one flag for any missing secret (testing only)
+                           without API keys payment routes answer 500; without the webhook
+                           secret /api/razorpay-webhook answers 503
+src/lib/razorpay.ts        last line of defence when entry.mjs is started directly:
+                           "RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set" on the first payment call
+```
+
+Why the webhook secret is required for `pnpm start` too: one-time purchases work without it (the
+browser's verify call unlocks the download), but Pass renewals, failures and cancellations, and
+purchases whose buyer closed the tab, arrive only by webhook. A production server without it
+silently loses those events.
+
+```ts
+// scripts/keys-check.mjs (shared by astro.config.mjs and scripts/start.mjs)
+checkSecrets(env) = { apiKeys: missing of [RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET],
+                      webhookSecret: !env.RAZORPAY_WEBHOOK_SECRET }
+consequences(missing)   // the "what stops working" lines shown in every box
+// astro.config.mjs: integration hooks astro:build:done, astro:server:start (warn only; a build never fails)
+```
+
+**Preflight: `pnpm check:env`** (`scripts/check-env.mjs`, read-only). `pnpm check` stays
+environment-free (it runs in CI without secrets); the environment belongs to one concrete
+deployment, so it gets its own command, run by the deploy step before starting:
+
+```sh
+pnpm build && pnpm check:env --online && pnpm start
+```
+
+```text
+secrets    the 3 Razorpay secrets present (same rule as pnpm start)          error
+mode       rzp_test_ / rzp_live_ prefix → TEST or LIVE shown prominently      error if neither
+live       LIVE keys + ₹ < 10 catalogue prices or a ₹ < 10 Pass               warning ("real money at test prices")
+           LIVE without APP_INSTANCE_ID / SITE_URL; SITE_URL not https       warning / error
+values     CATALOG file exists and parses (prices ≥ ₹1), PASS_* ranges,       error
+           daily plans need PASS_INTERVAL ≥ 7 (warning), APP_NAME format,
+           RAZORPAY_PASS_PLAN_ID looks like plan_…, URLs parse
+storage    DATA_DIR writable (or its parent, if it will be created)           error
+build      dist/server/entry.mjs exists; reminder that CATALOG/PASS_* are     warning / info
+           inlined at build time
+--online   one read-only Razorpay call proves the key pair (401 → error);
+           fetches RAZORPAY_PASS_PLAN_ID and compares it with PASS_*
+--json     { ok, mode, errors, warnings, results[] } for deploy tooling
+exit code  1 if any error, else 0 (warnings don't fail)
+```
+
+Webhook registration is checked by `pnpm webhooks` (section 6.9).
+
+The keys are `optional` in the env schema only because Astro validates every required variable
+as soon as any prerendered page reads any variable; prerendered pages import only key-free modules
+(`products.ts`, `pass-plan.ts`). Always start production with `pnpm start` (or
+`node scripts/start.mjs`), not `node dist/server/entry.mjs`, so the start check runs.
 
 CI (`.github/workflows/ci.yml`): on push to main and on pull requests, `pnpm install --frozen-lockfile`,
 `pnpm check`, `pnpm build` for both catalogues (default, live-test), with no secrets.
@@ -134,7 +191,7 @@ Loading:
 
 ```sh
 pnpm dev     # astro dev reads .env
-pnpm start   # node --env-file-if-exists=.env dist/server/entry.mjs
+pnpm start   # node --env-file-if-exists=.env scripts/start.mjs → dist/server/entry.mjs
 ```
 
 ---
@@ -1421,6 +1478,7 @@ DATA_DIR=./data-live                  # keep live records apart from test ones
 ```text
 checklist
 [ ] live keys generated (Dashboard in Live mode → API keys); test keys stay for dev
+[ ] pnpm check:env --online: LIVE mode shown, keys authenticate, "test prices" warnings expected here
 [ ] website/domain approved for live payments in Razorpay
 [ ] live webhook registered: pnpm webhooks (read-only) → pnpm webhooks --register --yes-live
     (test and live webhooks, secrets and events are separate)

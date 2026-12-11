@@ -5,26 +5,62 @@ import { defineConfig, envField } from 'astro/config';
 
 import node from '@astrojs/node';
 import tailwindcss from '@tailwindcss/vite';
+import { banner, checkSecrets, consequences } from './scripts/keys-check.mjs';
 
 // Build output (stable layout, safe to point deploy scripts at):
 //
 //   dist/client/   static site: index.html, preview/*.svg, _astro/* (hashed)
 //                  -> serve with any web server (nginx, Caddy, S3/CDN, ...)
 //   dist/server/   Node app: entry.mjs handles /api/* and on-demand pages
-//                  -> `node dist/server/entry.mjs` (pnpm start)
+//                  -> `pnpm start` (scripts/start.mjs checks the keys, then loads entry.mjs)
 //
 // Pages are prerendered by default ('static'). A route opts in to on-demand
 // rendering with `export const prerender = false` (every file under /api does).
 
-// Extra hostnames the DEV server answers to (named tunnels, LAN names), from the shell
-// or .env: DEV_ALLOWED_HOSTS=rp-test.example.com,.example.org  (".x" = x and its subdomains).
-// Astro does not load .env before reading this file, so parse it here (shell wins).
-const devAllowedHosts = (
-  process.env.DEV_ALLOWED_HOSTS ?? (existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')).DEV_ALLOWED_HOSTS : '') ?? ''
-)
+// Astro does not load .env before reading this file, so parse it here (the shell wins).
+const fileEnv = existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')) : {};
+const configEnv = { ...fileEnv, ...process.env };
+
+// Extra hostnames the DEV server answers to (named tunnels, LAN names):
+// DEV_ALLOWED_HOSTS=rp-test.example.com,.example.org  (".x" = x and its subdomains).
+const devAllowedHosts = (configEnv.DEV_ALLOWED_HOSTS ?? '')
   .split(',')
   .map((h) => h.trim().replace(/^https?:\/\//, '').replace(/[/:].*$/, '')) // accept URLs, keep the host
   .filter(Boolean);
+
+// Razorpay secrets are read by the SERVER at runtime; the build output never contains them,
+// so a build without them is identical to one with them. Missing secrets are still made loud:
+//   pnpm build / pnpm dev   warning box (and a GitHub Actions annotation in CI); never fails
+//   pnpm start              refuses to start (scripts/start.mjs) unless ALLOW_NO_RAZORPAY_KEYS=1
+/** @returns {import('astro').AstroIntegration} */
+function razorpaySecretsCheck() {
+  const missing = checkSecrets(configEnv);
+  const anyMissing = missing.apiKeys.length > 0 || missing.webhookSecret;
+  const names = [...missing.apiKeys, ...(missing.webhookSecret ? ['RAZORPAY_WEBHOOK_SECRET'] : [])].join(', ');
+  /** @param {string} when @param {import("astro").AstroIntegrationLogger} logger */
+  const warn = (when, logger) => {
+    if (!anyMissing) return;
+    logger.warn(
+      banner(`⚠  RAZORPAY SECRETS MISSING (${when})`, [
+        ...consequences(missing),
+        '',
+        'The build itself is fine (secrets are never baked in), but the server',
+        'needs them: `pnpm start` refuses to start without them.',
+        'Set them in .env or the server environment (see .env.example).',
+      ]),
+    );
+    if (process.env.GITHUB_ACTIONS) {
+      console.log(`::warning title=Razorpay secrets missing::${when}: ${names} not set. Fine for CI; the deployed server must have them.`);
+    }
+  };
+  return {
+    name: 'razorpay-secrets-check',
+    hooks: {
+      'astro:build:done': ({ logger }) => warn('build', logger),
+      'astro:server:start': ({ logger }) => warn('dev server', logger),
+    },
+  };
+}
 
 // https://astro.build/config
 export default defineConfig({
@@ -42,6 +78,7 @@ export default defineConfig({
   server: {
     allowedHosts: ['.trycloudflare.com', ...devAllowedHosts],
   },
+  integrations: [razorpaySecretsCheck()],
   adapter: node({
     mode: 'standalone',
   }),
