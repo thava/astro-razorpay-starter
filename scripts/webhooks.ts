@@ -278,7 +278,8 @@ else {
   const hasBody = (db.prepare('PRAGMA table_info(webhook_events)').all() as { name: string }[]).some((c) => c.name === 'body');
   const instanceRow = db.prepare("SELECT value FROM meta WHERE key = 'instance_id'").get() as { value: string } | undefined;
   const instanceId = process.env.APP_INSTANCE_ID || instanceRow?.value || '';
-  info(instanceId ? `This instance: ${instanceId} (notes.instance on orders/subscriptions it creates)` : 'Instance id not generated yet (created on first order/subscription)');
+  const appName = process.env.APP_NAME || 'backdrop';
+  info(`This app: ${appName} · instance: ${instanceId || '(generated on first order/subscription)'}  (notes.app / notes.instance)`);
   if (!hasBody) info('webhook_events has no body column yet (start the app once to migrate)');
   else {
     const rows = db
@@ -292,8 +293,11 @@ else {
       try {
         const p = JSON.parse(row.body ?? '{}').payload ?? {};
         const notes = p.order?.entity?.notes ?? p.subscription?.entity?.notes;
-        const inst = notes && !Array.isArray(notes) ? notes.instance : undefined;
-        if (inst && instanceId && inst !== instanceId) foreign.set(inst, (foreign.get(inst) ?? 0) + 1);
+        const n = notes && !Array.isArray(notes) ? notes : {};
+        if (n.app || n.instance) {
+          const key = `${n.app ?? '?'}/${n.instance ?? '?'}`;
+          if (key !== `${appName}/${instanceId}`) foreign.set(key, (foreign.get(key) ?? 0) + 1);
+        }
       } catch { /* shape check reports bad JSON */ }
       counts.set(row.event, (counts.get(row.event) ?? 0) + 1);
       const issues = checkShape(row.event, row.body);
@@ -302,7 +306,7 @@ else {
         warn(`${row.id} ${row.event}: ${issues.join('; ')}`);
       }
     }
-    for (const [inst, n] of foreign) info(`${n} event(s) for objects of another instance (${inst}): delivered because the Razorpay account is shared; ignored by the app`);
+    for (const [key, n] of foreign) info(`${n} event(s) for objects of ${key} (app/instance): delivered because the Razorpay account is shared; ignored by this app`);
     if (rows.length) {
       info(`Last ${rows.length}: ${[...counts].map(([e, n]) => `${e}×${n}`).join(', ')}`);
       if (!shapeIssues) ok('All stored events have the expected shape');

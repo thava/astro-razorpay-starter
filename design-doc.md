@@ -107,6 +107,7 @@ RAZORPAY_KEY_ID          required  server  public key, sent to the browser with 
 RAZORPAY_KEY_SECRET      required  server  signs/validates checkout signatures, calls the API
 RAZORPAY_WEBHOOK_SECRET  optional  server  validates webhooks ('' -> webhook endpoint answers 503)
 RAZORPAY_WEBHOOK_URL     optional  script  target for pnpm webhooks (or --url); default SITE_URL
+APP_NAME                 optional  server  readable app/website name in notes.app, e.g. shop-web (default backdrop) (6.11)
 APP_INSTANCE_ID          optional  server  tag on Razorpay objects (notes.instance); '' = generated per DB (6.11)
 DEV_ALLOWED_HOSTS        optional  config  extra hostnames for pnpm dev (named tunnels), comma-separated
 PASS_AMOUNT_PAISE        optional  server  Pass price in paise (default 9900; min 100 = ₹1)   public: inlined at build
@@ -812,7 +813,7 @@ The payload examples and event names in this section come from Razorpay's docume
 types. Once a webhook is registered, run `pnpm webhooks` after a few real deliveries. The
 stored-event shape check confirms them against what Razorpay actually sent.
 
-### 6.11 Which Razorpay objects are ours: app and instance tags
+### 6.11 Which Razorpay objects are ours: app name and instance tags
 
 A Razorpay account sends **every** webhook to **every** registered endpoint for its events. When
 one account is shared, each server receives events for objects it never created:
@@ -846,7 +847,9 @@ Every object this app creates is tagged in its Razorpay `notes`:
 
 ```ts
 // src/lib/instance.ts
-instanceNotes() = { app: 'backdrop', instance: getInstanceId() }
+instanceNotes() = { app: APP_NAME, instance: getInstanceId() }
+// APP_NAME: readable app/website name (default "backdrop"), e.g. shop-web, blog-web.
+// Letters, digits, . _ - (max 40). Visible in Razorpay Dashboard notes, logs and reports.
 
 orders.create({ …, notes: { ...instanceNotes(), productId, userId } })              // create-order
 subscriptions.create({ …, notes: { ...instanceNotes(), userId, email } })           // pass.ts
@@ -865,11 +868,13 @@ Every place that acts on a Razorpay object classifies it first:
 
 ```ts
 ownershipOf(notes):
-  notes.instance == ours                      → 'ours'
-  notes.instance set, notes.app == 'backdrop' → 'other_instance'
-  notes.instance set, other app               → 'other_app'
-  no instance, but productId/userId/app       → 'legacy'      (created before tags existed)
-  nothing recognisable                        → 'other_app'
+  notes.app == APP_NAME and notes.instance == ours   → 'ours'
+  notes.app == APP_NAME, different instance          → 'other_instance'   (another copy of this app)
+  notes.app is a different name                      → 'other_app'        (another app/website)
+  untagged, but productId/userId (or app 'backdrop'
+    without instance)                                → 'legacy'           (created before tags existed)
+  nothing recognisable                               → 'other_app'
+// BOTH must match for 'ours': two apps that both set APP_INSTANCE_ID=prod stay apart
 ```
 
 ```ts
@@ -893,20 +898,32 @@ retry them. The logs say why:
 The scripts know about it too:
 
 ```text
-pnpm webhooks       prints this instance's id; counts stored events for other instances' objects
-pnpm settlements    owner column (ours | other_instance | other_app | legacy) on every item.
+pnpm webhooks       prints this app name + instance id; counts stored events per foreign app/instance
+pnpm settlements    owner column (ours | other_instance | other_app | legacy) and app column
+                    (notes.app) on every item; summary.json net_by_app splits each deposit per app.
                     A bank deposit contains ALL payments of the account, so the ERP still gets
                     every row; "not recorded locally" warnings only fire for ours/legacy rows
 ```
 
-Tested with two servers (separate databases, both with a "user 1") on one Razorpay account: each
-ignored the other's `order.paid`, `subscription.charged` and verify calls, and a legacy untagged
-subscription was ignored by the instance that had no row for it.
+Tested on one Razorpay account with:
+
+```text
+shop-web / prod      created the order + subscription        → recorded purchase and charge
+blog-web / prod      same instance id, other app name        → ignored as other_app
+shop-web / staging   same app name, other instance           → ignored as other_instance
+two DBs with "user 1" each, untagged legacy subscription      → ignored where no local row exists
+```
 
 Recommendations:
 
 ```text
+every app      set APP_NAME per website (shop-web, blog-web, …) when apps share a Razorpay account
 production     set APP_INSTANCE_ID=prod (readable in the Dashboard notes, stable if the DB is restored)
+renaming       changing APP_NAME later makes objects tagged with the old name 'other_app'. Existing
+               subscriptions keep working (a local row always wins), but late order.paid events for
+               old orders are ignored. Pick the name before going live
+invalid name   APP_NAME is validated when server code first loads: the first request fails with
+               a clear error in the log
 everything     prefer separate Razorpay accounts or at least test vs live keys for prod vs dev;
                the tag is the safety net when sharing is unavoidable (test mode usually is shared)
 webhooks       each instance registers its own URL; Razorpay fans every event out to all of them
@@ -1214,7 +1231,7 @@ items_net_paise, balanced, simulated
 settlement_id, settlement_utr, settled_at, settled_date_ist,
 type, entity_id, payment_id, order_id, order_receipt, method, captured_at, currency,
 credit_paise, debit_paise, fee_paise, tax_paise, base_fee_paise, net_paise, net_inr, stage,
-kind (one_time | subscription | unknown), owner (ours | other_instance | other_app | legacy), product_id, subscription_id, invoice_id, user_id, email,
+kind (one_time | subscription | unknown), owner (ours | other_instance | other_app | legacy), app, product_id, subscription_id, invoice_id, user_id, email,
 recorded_locally, simulated
 ```
 
@@ -1222,7 +1239,7 @@ recorded_locally, simulated
 
 ```text
 payment_id, order_id, captured_at, captured_date_ist, method, currency, amount_paise, fee_paise,
-tax_paise, base_fee_paise, expected_net_paise, expected_net_inr, stage, kind, owner, product_id, subscription_id,
+tax_paise, base_fee_paise, expected_net_paise, expected_net_inr, stage, kind, owner, app, product_id, subscription_id,
 invoice_id, user_id, email, recorded_locally
 ```
 

@@ -62,6 +62,10 @@ export default defineConfig({
       PASS_AMOUNT_PAISE: envField.number({ context: 'server', access: 'public', optional: true, default: 9900, int: true, gt: 99 }),
       PASS_PERIOD: envField.enum({ context: 'server', access: 'public', optional: true, default: 'monthly', values: ['daily', 'weekly', 'monthly', 'yearly'] }),
       PASS_INTERVAL: envField.number({ context: 'server', access: 'public', optional: true, default: 1, int: true, gt: 0 }),
+      // Readable app/website name, stored as notes.app on every Razorpay object this app creates
+      // (e.g. shop-web, blog-web), so apps sharing one Razorpay account stay apart in webhooks
+      // and settlement reports. Letters, digits, . _ - (max 40).
+      APP_NAME: envField.string({ context: 'server', access: 'secret', optional: true, default: 'backdrop', max: 40 }),
       // Tags every Razorpay object this deployment creates (notes.instance) so webhooks from other
       // copies of the app on the same Razorpay account are ignored. Empty = generated once per DB.
       APP_INSTANCE_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
