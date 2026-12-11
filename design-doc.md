@@ -1158,6 +1158,57 @@ browser                 modal dismissed                           "not charged" 
 
 ## 11. Testing
 
+### 11.0 Automated tests (`pnpm test`, `pnpm test:integration`)
+
+Vitest, configured through Astro's `getViteConfig` so modules that import `astro:env` work
+(`vitest.config.ts`). Tests **never read the project `.env`** (Astro's env dir points at the empty
+`tests/env/`): unit tests use fixed fake values, and server tests start the built server as a
+child process with an explicit environment.
+
+```text
+pnpm test               unit + api, offline, no secrets (api needs `pnpm build` first)
+pnpm test:unit          unit only
+pnpm test:integration   Razorpay TEST mode; keys from RAZORPAY_TEST_KEY_ID/_SECRET, else the .env
+                        keys if they are rzp_test_ keys; skipped without keys, refuses live keys
+```
+
+```text
+tests/unit/            pure logic, no I/O
+  razorpay.test.ts       checkout/subscription/webhook signatures (incl. reversed order), download
+                         tokens (tamper, 24 h expiry), Razorpay error → HTTP status mapping
+  instance.test.ts       ownershipOf: ours / other_instance / other_app / legacy
+  pass.test.ts           isEntitled for every subscription status, cancel-at-period-end grace
+  products.test.ts       shipped catalogues valid with identical ids; validation errors; ₹ formatting
+  auth.test.ts           email normalisation, open-redirect guard (safeNext)
+  report-math.test.ts    IST days, item net, GST by capture month, partial months, CSV escaping
+  keys-check.test.ts     the shared secrets check and banner
+tests/api/             the BUILT server with fake keys, offline
+  server.test.ts         pages, access control, checkout validation, magic-link login (single use,
+                         cookie flags, no devLink in prod), webhooks (signature, raw body, dedupe,
+                         order.paid ours vs other app/instance/untagged/invoice), purchase → account
+                         → download logged as via=purchase at ₹0, cancel/logout
+  cli.test.ts            pnpm start refuses on any missing secret; pnpm check:env exit codes and
+                         LIVE-mode warnings
+tests/integration/     real Razorpay TEST mode
+  razorpay.test.ts       check:env --online; create-order (tagged notes, catalogue price) → verify
+                         → download → order.paid merge; Pass create/reuse on a pinned CI plan →
+                         subscription/verify → subscription.charged sync + charge; foreign app's
+                         subscription ignored; settlements --simulate files; webhooks inspector
+```
+
+Integration hygiene: everything is tagged `notes.app = backdrop-ci` with a per-run instance, so
+other servers on the same test account ignore it; one plan (`notes.purpose = integration-tests`)
+is reused across runs; created subscriptions are cancelled afterwards.
+
+CI (`.github/workflows/ci.yml`):
+
+```text
+check-and-build  every push / PR, matrix CATALOG=default|live-test:
+                 install → pnpm check → pnpm build → output check → pnpm test
+integration      push to main / manual: needs repository secrets RAZORPAY_TEST_KEY_ID and
+                 RAZORPAY_TEST_KEY_SECRET (TEST keys only); skipped with a notice otherwise
+```
+
 ### 11.1 Local, without the Razorpay UI (curl)
 
 ```sh

@@ -24,6 +24,7 @@ dist/server/   Node app: /api/* + SSR pages (/account, /purchase)               
 pnpm install
 cp .env.example .env     # put in your Razorpay TEST keys
 pnpm dev                 # http://localhost:4321
+pnpm test                # unit + API tests (offline; run pnpm build first)
 pnpm check:env           # preflight: secrets, test/live mode, config values (--online verifies the keys)
 ```
 

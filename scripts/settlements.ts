@@ -17,9 +17,9 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import Razorpay from 'razorpay';
+import { addDays, gstSummary, isoUtc, istDate, istDayStart, itemNet, rupees, toCsv } from './lib/report-math.ts';
 
 const SCHEMA = 'backdrop.settlement-report/v1';
-const IST_OFFSET_MS = 5.5 * 3600 * 1000;
 
 const HELP = `Usage: pnpm settlements [options]
 
@@ -63,11 +63,7 @@ if (opt.help) {
 
 // ---- Dates (IST days, because bank statements are in IST) --------------------------------
 
-const istDate = (unix: number) => new Date(unix * 1000 + IST_OFFSET_MS).toISOString().slice(0, 10);
-const isoUtc = (unix: number | null | undefined) => (unix ? new Date(unix * 1000).toISOString() : '');
-const istDayStart = (day: string) => Math.floor((Date.parse(`${day}T00:00:00Z`) - IST_OFFSET_MS) / 1000);
 const todayIst = istDate(Math.floor(Date.now() / 1000));
-const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
 
 const fromDay = opt.from ?? addDays(todayIst, -7);
 const toDay = opt.to ?? todayIst;
@@ -272,7 +268,6 @@ async function enrich(paymentId: string, orderId: string | null): Promise<Local>
 
 // ---- Build rows ---------------------------------------------------------------------------
 
-const rupees = (paise: number) => (paise / 100).toFixed(2);
 const metaById = new Map(settlementsMeta.map((s) => [s.id, s]));
 const settledPaymentIds = new Set(items.filter((i) => i.type === 'payment').map((i) => i.entity_id));
 
@@ -280,7 +275,7 @@ const itemRows: Record<string, any>[] = [];
 for (const i of items) {
   const paymentId = i.type === 'payment' ? i.entity_id : (i.payment_id ?? '');
   const local = paymentId ? await enrich(paymentId, i.order_id) : await enrich(i.entity_id, null);
-  const net = i.credit - i.debit - i.fee; // fee already includes tax
+  const net = itemNet(i); // fee already includes tax
   itemRows.push({
     settlement_id: i.settlement_id,
     settlement_utr: i.settlement_utr,
@@ -379,49 +374,7 @@ for (const p of payments.filter((p) => p.status === 'captured' && !settledPaymen
 // GST summary per month. Razorpay charges its fee when a payment is CAPTURED, so payments are
 // grouped by capture month (settled or not); this is what its monthly GST tax invoice covers.
 // Fees on other settled entities (refunds, adjustments) are grouped by settlement month.
-const monthOf = (unix: number) => istDate(unix).slice(0, 7);
-const gstMonths = new Map<string, Record<string, number>>();
-const gstRow = (m: string) => {
-  let r = gstMonths.get(m);
-  if (!r) gstMonths.set(m, (r = { payments: 0, gross_paise: 0, fee_paise: 0, tax_paise: 0, other_items: 0, other_fee_paise: 0, other_tax_paise: 0 }));
-  return r;
-};
-for (const p of payments) {
-  const r = gstRow(monthOf(p.created_at));
-  r.payments++;
-  r.gross_paise += p.amount;
-  r.fee_paise += p.fee ?? 0;
-  r.tax_paise += p.tax ?? 0;
-}
-for (const i of items.filter((i) => i.type !== 'payment')) {
-  const r = gstRow(monthOf(i.settled_at));
-  r.other_items++;
-  r.other_fee_paise += i.fee;
-  r.other_tax_paise += i.tax;
-}
-const gstRows = [...gstMonths.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, r]) => {
-  const monthStart = `${month}-01`;
-  const monthEnd = addDays(addDays(monthStart, 32).slice(0, 7) + '-01', -1);
-  const fee = r.fee_paise + r.other_fee_paise;
-  const tax = r.tax_paise + r.other_tax_paise;
-  return {
-    month_ist: month,
-    partial_month: fromDay > monthStart || toDay < monthEnd, // range doesn't cover the whole month
-    payments: r.payments,
-    gross_paise: r.gross_paise,
-    payment_fee_paise: r.fee_paise,
-    payment_tax_paise: r.tax_paise,
-    other_items: r.other_items,
-    other_fee_paise: r.other_fee_paise,
-    other_tax_paise: r.other_tax_paise,
-    total_fee_paise: fee, // incl. GST
-    total_tax_paise: tax, // GST charged by Razorpay → input credit if claimable
-    base_fee_paise: fee - tax, // gateway charges expense
-    total_tax_inr: rupees(tax),
-    base_fee_inr: rupees(fee - tax),
-    simulated: opt.simulate,
-  };
-});
+const gstRows = gstSummary(payments, items.filter((i) => i.type !== 'payment'), fromDay, toDay, opt.simulate);
 for (const g of gstRows) if (g.partial_month) warn(`gst_summary ${g.month_ist}: range covers only part of the month; run whole months to compare with Razorpay's tax invoice`);
 
 const sum = (rows: Record<string, any>[], k: string) => rows.reduce((s, r) => s + Number(r[k] ?? 0), 0);
@@ -459,14 +412,7 @@ const summary = {
 const outDir = resolve(opt.out ?? join('reports', `${fromDay}_${toDay}${opt.simulate ? '_simulated' : ''}`));
 mkdirSync(outDir, { recursive: true });
 
-function toCsv(rows: Record<string, unknown>[], columns?: string[]): string {
-  const cols = columns ?? Object.keys(rows[0] ?? {});
-  const cell = (v: unknown) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-  };
-  return [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\n') + '\n';
-}
+
 
 // Fixed column order, so ERP import mappings stay stable even for empty reports.
 const COLS = {

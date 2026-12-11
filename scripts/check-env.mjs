@@ -120,7 +120,9 @@ if (env.PUBLIC_API_BASE_URL) add('info', 'urls', 'PUBLIC_API_BASE_URL is set: th
 // ---- Storage ---------------------------------------------------------------------------------
 const dataDir = resolve(root, env.DATA_DIR || './data');
 try {
-  const target = existsSync(dataDir) ? dataDir : dirname(dataDir);
+  // The app creates DATA_DIR recursively, so check the nearest directory that exists.
+  let target = dataDir;
+  while (!existsSync(target) && dirname(target) !== target) target = dirname(target);
   if (existsSync(dataDir) && !statSync(dataDir).isDirectory()) throw new Error('not a directory');
   accessSync(target, constants.W_OK);
   add('ok', 'storage', `DATA_DIR ${dataDir} ${existsSync(dataDir) ? 'is writable' : '(will be created)'}`);

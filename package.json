@@ -14,7 +14,10 @@
     "astro": "astro",
     "webhooks": "node --env-file-if-exists=.env scripts/webhooks.ts",
     "settlements": "node --env-file-if-exists=.env scripts/settlements.ts",
-    "check:env": "node --env-file-if-exists=.env scripts/check-env.mjs"
+    "check:env": "node --env-file-if-exists=.env scripts/check-env.mjs",
+    "test": "vitest run --project unit --project api",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration"
   },
   "dependencies": {
     "@astrojs/node": "^11.2.0",
@@ -26,7 +29,8 @@
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@types/node": "^26.6.11",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
   },
   "license": "MIT",
   "packageManager": "pnpm@11.27.0"

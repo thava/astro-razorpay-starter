@@ -21,7 +21,7 @@ export interface Wallpaper {
 }
 
 // JSON shape: price in rupees for readability ("price": 1.5 → 150 paise).
-interface CatalogFile {
+export interface CatalogFile {
   currency?: string;
   wallpapers: (Omit<Wallpaper, 'pricePaise'> & { price: number })[];
 }
@@ -37,6 +37,11 @@ function loadCatalog(name: string): Wallpaper[] {
     const available = Object.keys(files).map((k) => k.replace(/^.*\/(.*)\.json$/, '$1'));
     throw new Error(`CATALOG "${name}" not found. Available: ${available.join(', ')}`);
   }
+  return validateCatalog(name, file);
+}
+
+/** Validates a catalogue file and converts rupee prices to paise. Throws with a precise message. */
+export function validateCatalog(name: string, file: CatalogFile): Wallpaper[] {
   if (file.currency && file.currency !== 'INR') throw new Error(`catalog ${name}: only INR is supported`);
   const seen = new Set<string>();
   return file.wallpapers.map((w, i) => {

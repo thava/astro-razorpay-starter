@@ -1,4 +1,6 @@
-# CI: type-check and build on every push and pull request.
+# CI on every push and pull request: type-check, build, unit + API tests (no secrets).
+# Integration tests against Razorpay TEST mode run on pushes to main / manual runs, only when the
+# RAZORPAY_TEST_KEY_ID and RAZORPAY_TEST_KEY_SECRET repository secrets exist (never live keys).
 # Needs no secrets: keys are read by the server at runtime and never baked into the build.
 # The build therefore ends with a "RAZORPAY SECRETS MISSING" warning (and a ::warning annotation);
 # that is expected here. A deployment without them fails at `pnpm start`.
@@ -49,3 +51,46 @@ jobs:
           test -f dist/server/entry.mjs
           test -f dist/client/index.html
           ls dist/client/preview/*.svg > /dev/null
+
+      - name: Unit + API tests (offline, fake keys)
+        run: pnpm test
+
+  integration:
+    # Real Razorpay TEST-mode calls. Secrets are not available to pull requests from forks,
+    # so this runs on main and on manual dispatch only; one run at a time.
+    if: github.event_name != 'pull_request'
+    needs: check-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: razorpay-integration
+      cancel-in-progress: false
+    env:
+      RAZORPAY_TEST_KEY_ID: ${{ secrets.RAZORPAY_TEST_KEY_ID }}
+      RAZORPAY_TEST_KEY_SECRET: ${{ secrets.RAZORPAY_TEST_KEY_SECRET }}
+    steps:
+      - name: Skip without test keys
+        if: env.RAZORPAY_TEST_KEY_ID == '' || env.RAZORPAY_TEST_KEY_SECRET == ''
+        run: echo "::notice title=Integration tests skipped::Set RAZORPAY_TEST_KEY_ID and RAZORPAY_TEST_KEY_SECRET repository secrets (test keys only)."
+
+      - uses: actions/checkout@v7
+        if: env.RAZORPAY_TEST_KEY_ID != ''
+
+      - uses: pnpm/action-setup@v6
+        if: env.RAZORPAY_TEST_KEY_ID != ''
+
+      - uses: actions/setup-node@v7
+        if: env.RAZORPAY_TEST_KEY_ID != ''
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install + build
+        if: env.RAZORPAY_TEST_KEY_ID != ''
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Integration tests (Razorpay test mode)
+        if: env.RAZORPAY_TEST_KEY_ID != ''
+        run: pnpm test:integration
