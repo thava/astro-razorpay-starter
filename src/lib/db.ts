@@ -1,8 +1,9 @@
 // SQLite via Node's built-in `node:sqlite` (no extra dependency).
 // One file: $DATA_DIR/backdrop.db. Schema is created on first open.
 //
-// Only the Backdrop Pass (subscriptions) needs state. One-time purchases
-// stay stateless (signed download tokens), as before.
+// Access control for one-time purchases stays stateless (signed download tokens).
+// The purchases table is a HISTORY (who bought what), filled by
+// /api/verify-payment and by the order.paid webhook, whichever comes first.
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,6 +32,7 @@ const SCHEMA = `
     user_id               INTEGER NOT NULL REFERENCES users(id),
     plan_id               TEXT NOT NULL,
     status                TEXT NOT NULL,         -- mirror of Razorpay status
+    current_start         INTEGER,               -- start of the paid period (unix seconds)
     current_end           INTEGER,               -- end of the paid period (unix seconds)
     cancel_at_period_end  INTEGER NOT NULL DEFAULT 0,
     updated_at            INTEGER NOT NULL
@@ -39,8 +41,48 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS webhook_events (
     id           TEXT PRIMARY KEY,               -- x-razorpay-event-id (dedupe retries)
     event        TEXT NOT NULL,
-    received_at  INTEGER NOT NULL
+    received_at  INTEGER NOT NULL,
+    body         TEXT                            -- raw JSON as delivered (audit + shape checks)
   );
+  CREATE TABLE IF NOT EXISTS purchases (
+    order_id      TEXT PRIMARY KEY,              -- Razorpay order_xxx
+    payment_id    TEXT,
+    product_id    TEXT NOT NULL,
+    user_id       INTEGER REFERENCES users(id),  -- set when the buyer was logged in
+    email         TEXT,                          -- as typed in checkout (from the webhook)
+    amount        INTEGER NOT NULL,              -- paise
+    currency      TEXT NOT NULL,
+    paid_at       INTEGER NOT NULL,              -- unix seconds
+    seen_verify   INTEGER NOT NULL DEFAULT 0,    -- recorded by /api/verify-payment
+    seen_webhook  INTEGER NOT NULL DEFAULT 0     -- recorded by the order.paid webhook
+  );
+  CREATE INDEX IF NOT EXISTS purchases_user ON purchases(user_id);
+  CREATE TABLE IF NOT EXISTS subscription_charges (
+    payment_id       TEXT PRIMARY KEY,           -- pay_xxx (dedupes retries / duplicate events)
+    subscription_id  TEXT NOT NULL,              -- sub_xxx
+    user_id          INTEGER REFERENCES users(id),
+    invoice_id       TEXT,                       -- inv_xxx
+    amount           INTEGER NOT NULL,           -- paise
+    currency         TEXT NOT NULL,
+    period_start     INTEGER,                    -- billing period this charge paid for
+    period_end       INTEGER,
+    charged_at       INTEGER NOT NULL,           -- unix seconds
+    seen_verify      INTEGER NOT NULL DEFAULT 0, -- first charge, recorded by /api/subscription/verify
+    seen_webhook     INTEGER NOT NULL DEFAULT 0  -- recorded by subscription.charged
+  );
+  CREATE INDEX IF NOT EXISTS subscription_charges_user ON subscription_charges(user_id);
+  CREATE TABLE IF NOT EXISTS downloads (
+    id               INTEGER PRIMARY KEY,
+    product_id       TEXT NOT NULL,
+    user_id          INTEGER REFERENCES users(id), -- NULL for anonymous token downloads
+    via              TEXT NOT NULL,              -- 'purchase' (signed token) | 'pass' (subscription)
+    ref              TEXT NOT NULL,              -- order_xxx for purchase, sub_xxx for pass
+    list_price       INTEGER NOT NULL,           -- catalogue price at download time (paise)
+    charged          INTEGER NOT NULL DEFAULT 0, -- always 0: a download never charges; money is in
+                                                 -- purchases / subscription_charges
+    downloaded_at    INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS downloads_user ON downloads(user_id, product_id);
   CREATE TABLE IF NOT EXISTS meta (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
@@ -56,8 +98,17 @@ export function getDb(): DatabaseSync {
     db = new DatabaseSync(join(dir, 'backdrop.db'));
     db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     db.exec(SCHEMA);
+    migrate(db);
   }
   return db;
+}
+
+// Tiny forward-only migrations for databases created by older versions.
+function migrate(db: DatabaseSync): void {
+  const cols = (table: string) =>
+    (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols('webhook_events').includes('body')) db.exec('ALTER TABLE webhook_events ADD COLUMN body TEXT');
+  if (!cols('subscriptions').includes('current_start')) db.exec('ALTER TABLE subscriptions ADD COLUMN current_start INTEGER');
 }
 
 export const now = () => Math.floor(Date.now() / 1000);

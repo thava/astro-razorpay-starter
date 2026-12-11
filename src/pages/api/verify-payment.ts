@@ -5,6 +5,7 @@ import type { APIRoute } from 'astro';
 
 export const prerender = false; // runs on the Node server
 import { findWallpaper } from '../../lib/products';
+import { recordPurchase } from '../../lib/purchases';
 import {
   createDownloadToken,
   isValidPaymentSignature,
@@ -34,6 +35,18 @@ export const POST: APIRoute = async ({ request }) => {
     const order = await razorpay.orders.fetch(orderId);
     const product = findWallpaper(order.notes?.productId);
     if (!product) return json({ success: false, error: 'Order has no known product.' }, 400);
+
+    // History (fast path). The order.paid webhook upserts the same row later.
+    recordPurchase({
+      orderId,
+      paymentId,
+      productId: product.id,
+      userId: Number(order.notes?.userId) || null,
+      email: null, // not on the order; the webhook fills it from the payment
+      amount: Number(order.amount),
+      currency: order.currency,
+      source: 'verify',
+    });
 
     const token = encodeURIComponent(createDownloadToken(product.id, orderId));
     return json({

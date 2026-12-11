@@ -5,7 +5,7 @@
 // This is the FAST path (user is still on the page). Webhooks are the RELIABLE
 // path: they also cover renewals and users who close the tab early.
 import type { APIRoute } from 'astro';
-import { getSubscription, isEntitled, syncSubscription } from '../../../lib/pass';
+import { getSubscription, isEntitled, recordFirstCharge, syncSubscription } from '../../../lib/pass';
 import { isValidSubscriptionSignature, json, razorpayErrorStatus } from '../../../lib/razorpay';
 
 export const prerender = false;
@@ -33,6 +33,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
 
   try {
     const sub = await syncSubscription(subscriptionId);
+    if (sub) await recordFirstCharge(paymentId, sub); // billing history, fast path (best effort)
     return json({ success: true, status: sub?.status, entitled: isEntitled(sub) });
   } catch (err) {
     const { status, message } = razorpayErrorStatus(err);

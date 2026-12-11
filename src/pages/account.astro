@@ -2,8 +2,11 @@
 // /account: server-rendered on every request (needs the session cookie).
 import Layout from '../layouts/Layout.astro';
 import SiteHeader from '../components/SiteHeader.astro';
-import { formatINR, wallpapers } from '../lib/products';
-import { getLatestSubscription, isEntitled, PASS } from '../lib/pass';
+import { findWallpaper, formatINR, wallpapers } from '../lib/products';
+import { getUserPurchases } from '../lib/purchases';
+import { createDownloadToken } from '../lib/razorpay';
+import { getLatestSubscription, getUserCharges, isEntitled, PASS } from '../lib/pass';
+import { getPassDownloads } from '../lib/downloads';
 
 export const prerender = false;
 
@@ -12,6 +15,17 @@ if (!user) return Astro.redirect('/login?next=/account', 303);
 
 const sub = getLatestSubscription(user.id);
 const entitled = isEntitled(sub);
+const charges = getUserCharges(user.id); // Pass billing history
+const passDownloads = getPassDownloads(user.id).flatMap((d) => {
+  const w = findWallpaper(d.product_id);
+  return w ? [{ ...d, w }] : [];
+});
+const passValue = passDownloads.reduce((sum, d) => sum + d.list_price, 0);
+// One-time purchases made while logged in (create-order puts userId in the order notes).
+const purchases = getUserPurchases(user.id).flatMap((p) => {
+  const w = findWallpaper(p.product_id);
+  return w ? [{ ...p, w, href: `/api/download/${w.id}?token=${encodeURIComponent(createDownloadToken(w.id, p.order_id))}` }] : [];
+});
 const fmtDate = (unix: number | null | undefined) =>
   unix ? new Date(unix * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 
@@ -83,6 +97,67 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
                     Download 4K
                   </a>
                 </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )
+    }
+
+    {
+      passDownloads.length > 0 && (
+        <section class="mt-10">
+          <h2 class="text-lg font-semibold">Downloaded with your Pass</h2>
+          <p class="mt-1 text-sm text-stone-400">
+            {passDownloads.length} wallpaper(s) · charged ₹0 per download · {formatINR(passValue)} at single prices
+          </p>
+          <ul class="mt-4 divide-y divide-stone-800 rounded-xl border border-stone-800">
+            {passDownloads.map((d) => (
+              <li class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                <span class="font-medium">{d.w.title}</span>
+                <span class="text-stone-500">
+                  {d.times}× · last {fmtDate(d.last_at)} · <span class="line-through">{formatINR(d.list_price)}</span> ₹0
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )
+    }
+
+    {
+      charges.length > 0 && (
+        <section class="mt-10">
+          <h2 class="text-lg font-semibold">Billing history</h2>
+          <ul class="mt-4 divide-y divide-stone-800 rounded-xl border border-stone-800">
+            {charges.map((c) => (
+              <li class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                <span>
+                  <span class="font-medium">{formatINR(c.amount)}</span>
+                  <span class="text-stone-500"> · {fmtDate(c.charged_at)} · {c.payment_id}</span>
+                </span>
+                <span class="text-stone-500">
+                  {c.period_start && c.period_end ? `${fmtDate(c.period_start)} – ${fmtDate(c.period_end)}` : PASS.name}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )
+    }
+
+    {
+      purchases.length > 0 && (
+        <section class="mt-10">
+          <h2 class="text-lg font-semibold">Your purchases</h2>
+          <ul class="mt-4 divide-y divide-stone-800 rounded-xl border border-stone-800">
+            {purchases.map((p) => (
+              <li class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                <span>
+                  <span class="font-medium">{p.w.title}</span>
+                  <span class="text-stone-500"> · {formatINR(p.amount)} · {fmtDate(p.paid_at)} · {p.order_id}</span>
+                </span>
+                <a href={p.href} class="text-amber-400 underline underline-offset-4">Download 4K</a>
               </li>
             ))}
           </ul>

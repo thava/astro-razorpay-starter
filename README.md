@@ -28,7 +28,15 @@ Test payment: card `4100 2800 0000 1007`, CVV `123`, any future expiry. UPI: `te
 
 Backdrop Pass in dev: click **Subscribe**, sign in (the magic link is shown on the page in dev and printed
 in the server log), then subscribe. Your Razorpay test account must have Subscriptions and a recurring
-payment method enabled. Renewals arrive by webhook; see design-doc.md §10 for the tunnel setup.
+payment method enabled. Renewals arrive by webhook; see design-doc.md §6.10 for the tunnel and `pnpm webhooks` setup.
+
+## Webhooks
+
+```sh
+pnpm webhooks                                   # read-only: config, registered webhooks, probe, stored events
+pnpm webhooks --url https://<tunnel-or-domain>  # check a specific URL (changes with every cloudflared tunnel)
+pnpm webhooks --url https://<tunnel-or-domain> --register   # create / add missing events
+```
 
 ## Flow (one-time purchase; see design-doc.md for the subscription flow)
 
@@ -62,7 +70,10 @@ GET /api/download/:id?token=… ──▶ 4K SVG (403 if the token is bad, expir
 | `src/pages/purchase.astro` | SSR receipt page (`prerender = false`) |
 | `src/middleware.ts` | Session -> `locals.user`; CORS for `/api/*` |
 | `src/lib/db.ts`, `auth.ts`, `pass.ts` | SQLite, magic-link sessions, subscription logic |
-| `src/pages/api/subscription/*`, `razorpay-webhook.ts` | Pass: create, verify, cancel, webhooks |
+| `src/pages/api/subscription/*` | Pass: create, verify, cancel |
+| `src/pages/api/razorpay-webhook.ts` | Webhooks: `subscription.*` + `order.paid` purchase history |
+| `src/lib/purchases.ts` | One-time purchase history (verify + webhook) |
+| `scripts/webhooks.ts` | `pnpm webhooks`: inspect webhook setup (read-only), `--register` to create |
 | `src/pages/login.astro`, `account.astro` | Login (static), account + downloads (SSR) |
 | `deploy/nginx.conf` | Production nginx: static first, Node fallback |
 | `src/pages/index.astro` | Gallery page |

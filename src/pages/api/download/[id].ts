@@ -9,6 +9,7 @@ export const prerender = false; // runs on the Node server
 import { findWallpaper } from '../../../lib/products';
 import { readDownloadToken } from '../../../lib/razorpay';
 import { getLatestSubscription, isEntitled } from '../../../lib/pass';
+import { recordDownload } from '../../../lib/downloads';
 import { renderWallpaperSvg } from '../../../lib/wallpaper-svg';
 
 export const GET: APIRoute = ({ params, url, locals }) => {
@@ -17,11 +18,22 @@ export const GET: APIRoute = ({ params, url, locals }) => {
 
   const grant = readDownloadToken(url.searchParams.get('token') ?? '');
   const viaPurchase = grant?.productId === product.id;
-  const viaPass = !!locals.user && isEntitled(getLatestSubscription(locals.user.id));
+  const sub = locals.user ? getLatestSubscription(locals.user.id) : null;
+  const viaPass = !!sub && isEntitled(sub);
 
   if (!viaPurchase && !viaPass) {
     return new Response('Invalid or expired download link.', { status: 403 });
   }
+
+  // Log it (no Razorpay call, no charge). A valid purchase token wins over the Pass,
+  // so a buyer who later subscribes still shows the download as 'purchase'.
+  recordDownload({
+    productId: product.id,
+    userId: locals.user?.id ?? null,
+    via: viaPurchase ? 'purchase' : 'pass',
+    ref: viaPurchase ? grant!.orderId : sub!.id,
+    listPrice: product.pricePaise,
+  });
 
   return new Response(renderWallpaperSvg(product, { preview: false }), {
     headers: {

@@ -23,6 +23,10 @@ export default defineConfig({
     server: './server',
     format: 'directory', // /purchase -> purchase/index.html style URLs
   },
+  // Dev server: accept requests through cloudflared quick tunnels (webhook testing).
+  server: {
+    allowedHosts: ['.trycloudflare.com'],
+  },
   adapter: node({
     mode: 'standalone',
   }),

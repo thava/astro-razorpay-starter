@@ -11,7 +11,8 @@
     "start": "node --env-file-if-exists=.env ./dist/server/entry.mjs",
     "preview": "astro preview",
     "check": "astro check",
-    "astro": "astro"
+    "astro": "astro",
+    "webhooks": "node --env-file-if-exists=.env scripts/webhooks.ts"
   },
   "dependencies": {
     "@astrojs/node": "^11.2.0",

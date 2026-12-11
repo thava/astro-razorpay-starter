@@ -9,7 +9,7 @@ import { json, keyId, razorpay, razorpayErrorStatus } from '../../lib/razorpay';
 
 const MIN_AMOUNT_PAISE = 100; // Razorpay minimum is ₹1
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = async ({ request, locals }) => {
   const body = await request.json().catch(() => null);
   const product = findWallpaper(body?.productId);
   if (!product) return json({ error: 'Unknown product.' }, 400);
@@ -24,7 +24,9 @@ export const POST: APIRoute = async ({ request }) => {
       amount,
       currency: 'INR',
       receipt: `wp_${product.id}_${Date.now()}`.slice(0, 40), // Razorpay limit: 40 chars
-      notes: { productId: product.id }, // read back in verify-payment
+      // Read back in verify-payment and in the order.paid webhook.
+      // userId (when logged in) links the purchase to the account page.
+      notes: { productId: product.id, ...(locals.user ? { userId: String(locals.user.id) } : {}) },
     });
     return json({
       order_id: order.id,

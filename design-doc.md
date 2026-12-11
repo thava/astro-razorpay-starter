@@ -2,8 +2,8 @@
 
 Backdrop is a small wallpaper shop that demonstrates two Razorpay integrations in one Astro app:
 
-- **One-time purchase**: Razorpay Standard Checkout with an **order**. No database: the proof of
-  purchase is a signed download token.
+- **One-time purchase**: Razorpay Standard Checkout with an **order**. The proof of purchase is a
+  signed download token. A purchase history is recorded by verify and by the `order.paid` webhook.
 - **Backdrop Pass**: Razorpay **Subscriptions**, ₹99/month for every wallpaper. This needs login,
   a database, and webhooks.
 
@@ -66,6 +66,8 @@ src/lib/db.ts                       SQLite open + schema
 src/lib/auth.ts                     magic-link login, sessions, cookie
 src/lib/mailer.ts                   magic-link delivery (console in the starter)
 src/lib/pass.ts                     plan, subscription lifecycle, entitlement
+src/lib/purchases.ts                one-time purchase history (verify + order.paid)
+src/lib/downloads.ts                download log (purchase token or Pass, charged ₹0)
 
 src/pages/index.astro               gallery + Pass banner (static)
 src/pages/login.astro               email form (static)
@@ -82,7 +84,9 @@ src/pages/api/auth/logout.ts        logout
 src/pages/api/subscription/create.ts   Pass: create/reuse subscription
 src/pages/api/subscription/verify.ts   Pass: verify first payment
 src/pages/api/subscription/cancel.ts   Pass: cancel at period end
-src/pages/api/razorpay-webhook.ts      Pass: renewals, failures, cancellations
+src/pages/api/razorpay-webhook.ts      webhooks: subscription.* + order.paid
+
+scripts/webhooks.ts                 pnpm webhooks: inspect (read-only) / --register
 
 src/scripts/checkout.ts             browser: Buy + Subscribe flows
 src/scripts/login.ts                browser: login form
@@ -100,6 +104,7 @@ Server secrets come from `astro:env/server`; Astro fails the build if client cod
 RAZORPAY_KEY_ID          required  server  public key, sent to the browser with each order/subscription
 RAZORPAY_KEY_SECRET      required  server  signs/validates checkout signatures, calls the API
 RAZORPAY_WEBHOOK_SECRET  optional  server  validates webhooks ('' -> webhook endpoint answers 503)
+RAZORPAY_WEBHOOK_URL     optional  script  target for pnpm webhooks (or --url); default SITE_URL
 RAZORPAY_PASS_PLAN_ID    optional  server  pin the Pass plan ('' -> created on first use, stored in DB)
 DATA_DIR                 optional  server  SQLite location (default ./data)
 SITE_URL                 optional  server  public origin for magic links + Secure cookie decision
@@ -166,6 +171,12 @@ payload = base64url({ p: productId, o: orderId, exp: now + 24h })
 token   = payload + "." + HMAC_SHA256(payload, HMAC("download-token-v1", KEY_SECRET))
 // read: recompute HMAC, timingSafeEqual, check exp. No DB row needed.
 ```
+
+### 4.5 Purchase history
+
+`verify-payment` records the purchase, and the `order.paid` webhook records it again (or for the
+first time, if the tab was closed). Both upsert the same row. See 6.6. Each download made with
+the purchase token is also logged in `downloads` (`via = 'purchase'`, see 5.13).
 
 ---
 
@@ -273,34 +284,11 @@ return { success, status: sub.status, entitled: isEntitled(sub) }
 `verify` is the **fast path**: it updates the page right away. Webhooks are the **reliable
 path**: they also cover renewals and users who close the tab before `verify` runs.
 
-### 5.7 Webhooks: `src/pages/api/razorpay-webhook.ts`
+### 5.7 Webhooks: renewals and lifecycle
 
-Dashboard setup: Settings → Webhooks → URL `https://<site>/api/razorpay-webhook`, a secret
-(goes in `RAZORPAY_WEBHOOK_SECRET`), and these events: `subscription.*` (activated, charged,
-pending, halted, cancelled, completed, paused, resumed, authenticated).
-
-```ts
-if (!WEBHOOK_SECRET) return 503
-raw = await request.text()                                     // exact signed bytes; parse AFTER checking
-if (HMAC_SHA256(raw, WEBHOOK_SECRET) != header['X-Razorpay-Signature']) return 400
-event = JSON.parse(raw)
-if (header['X-Razorpay-Event-Id'] already in webhook_events) return 200 { duplicate }
-insert webhook_events(id)
-if (event.event startsWith 'subscription.')
-  try   syncSubscription(event.payload.subscription.entity.id)
-  catch delete webhook_events(id); return 500                  // Razorpay retries later
-return 200                                                     // acknowledge fast
-```
-
-Design choices:
-
-```text
-re-fetch, don't apply payload   Razorpay may deliver events late, twice, or out of order.
-                                Fetching the current subscription makes every delivery
-                                idempotent: the DB always ends at Razorpay's latest state.
-dedupe by event id              cheap guard against retries doing work twice.
-500 on sync failure             makes Razorpay retry; the event id is released so the retry is processed.
-```
+Every `subscription.*` webhook calls `syncSubscription(id)`. Section 6 covers the full design:
+payloads, supported events, the renewal double-event caveat, registration and the
+`pnpm webhooks` inspector.
 
 ### 5.8 Mirror state: `syncSubscription()` in `src/lib/pass.ts`
 
@@ -365,11 +353,402 @@ live mode         Subscriptions may need to be enabled on the Razorpay account
 
 These figures change. Check Razorpay's Subscriptions docs before relying on them.
 
+### 5.12 Billing history: `subscription_charges` (`src/lib/pass.ts`)
+
+`subscriptions` holds only the **current** state: every `subscription.*` event overwrites it. A
+history of what each subscriber paid needs one row per payment:
+
+```text
+subscriptions          1 row per Pass, overwritten        "is this user paid up right now?"
+subscription_charges   1 row per successful payment       "what did this user pay, and when?"
+webhook_events         raw deliveries                      audit trail, not a query surface
+```
+
+Two writers, the same pattern as purchases (6.6), upsert by `payment_id`:
+
+```ts
+// fast path: first charge, user still on the page (best effort)
+/api/subscription/verify → recordFirstCharge(payment_id, sub)
+  p = razorpay.payments.fetch(payment_id)
+  if (p.status != 'captured') return            // a card mandate may start with an authorization only
+  recordCharge({ ..., periodStart: sub.current_start, periodEnd: sub.current_end, source: 'verify' })
+
+// reliable path: every charge incl. renewals
+subscription.charged webhook → syncSubscription(id)                    // state
+                             → recordCharge({                          // history
+                                 paymentId:   payload.payment.entity.id,
+                                 invoiceId:   payload.payment.entity.invoice_id,
+                                 amount:      payload.payment.entity.amount,
+                                 periodStart: payload.subscription.entity.current_start,   // the period THIS
+                                 periodEnd:   payload.subscription.entity.current_end,     // payment paid for
+                                 source: 'webhook' })
+
+recordCharge = INSERT … ON CONFLICT(payment_id) DO UPDATE SET
+  user_id = COALESCE(old, new), invoice_id/period_* = COALESCE(new, old),
+  seen_verify = MAX(old, new), seen_webhook = MAX(old, new)
+```
+
+Why period dates come from the event payload and not from the re-fetched subscription: by the time
+a late or retried `subscription.charged` arrives, the subscription may already be in a later
+period. The payload describes the subscription as it was for that charge.
+
+`/account` shows it as "Billing history": amount, date, `pay_…` and the period covered.
+
+### 5.13 Download tracking: `downloads` (`src/lib/downloads.ts`)
+
+A Pass holder downloads without any Razorpay call. Access is a local check (`isEntitled`). The
+download is still worth recording, at a cost of zero:
+
+```ts
+// GET /api/download/:id, after the access decision
+viaPurchase = readDownloadToken(token)?.productId == id
+viaPass     = isEntitled(getLatestSubscription(user.id))
+if (!viaPurchase && !viaPass) return 403
+recordDownload({
+  productId, userId: user?.id ?? null,
+  via:  viaPurchase ? 'purchase' : 'pass',   // a valid purchase token wins over the Pass
+  ref:  viaPurchase ? order_id : sub_id,     // what granted access
+  listPrice: product.pricePaise,             // what it would have cost, at download time
+})                                           // charged = 0, always
+```
+
+```text
+row per download (not per product)   counts repeat downloads; the account page groups by product
+charged = 0                          a download never moves money; money lives in purchases /
+                                     subscription_charges, so revenue is never counted twice
+list_price                           "value delivered by the Pass", popular wallpapers, and a basis
+                                     for revenue sharing with artists (e.g. split each month's
+                                     charges by list_price of downloads in that period)
+```
+
+`/account` shows "Downloaded with your Pass": each wallpaper with count, last date, its single
+price struck through and ₹0, plus the total at single prices.
+
 ---
 
-## 6. Accounts and sessions
+## 6. Webhooks (both flows)
 
-### 6.1 Magic-link login: `src/lib/auth.ts` and `src/pages/api/auth/*`
+A webhook is an HTTPS `POST` that Razorpay sends to **your** server when something happens on
+your account. The browser callbacks (`handler`, `payment.failed`) only work while the buyer is on
+the page. Webhooks report events even when nobody is there: renewals, late captures, refunds, a
+closed tab.
+
+```text
+subscriptions   webhooks are REQUIRED: renewals, failures and cancellations happen with no browser
+one-time        webhooks are a SAFETY NET: they record purchases whose verify call never ran
+```
+
+### 6.1 Delivery: headers and envelope
+
+```text
+POST https://<site>/api/razorpay-webhook
+Content-Type:          application/json
+X-Razorpay-Signature:  hex HMAC_SHA256(rawBody, WEBHOOK_SECRET)   // per webhook, set at registration
+X-Razorpay-Event-Id:   evt_...                                    // identical on every retry of this event
+```
+
+Every event uses the same envelope. Only `event` and the objects inside `payload` change:
+
+```jsonc
+{
+  "entity": "event",
+  "account_id": "acc_XXXX",
+  "event": "<name>",                     // what happened
+  "contains": ["payment", "order"],      // which objects are inside payload
+  "payload": {
+    "<object>": { "entity": { ... } }    // the full object, same shape as the REST API returns
+  },
+  "created_at": 1765400000               // unix seconds
+}
+```
+
+Read `contains` rather than assuming which objects are present. Some events carry one object,
+others two.
+
+### 6.2 One-time order event: `order.paid`
+
+It carries the payment and the order, and it fires once the order is fully paid. It is the best
+single event for fulfilling or recording a one-time purchase.
+
+```jsonc
+{
+  "event": "order.paid",
+  "contains": ["payment", "order"],
+  "payload": {
+    "payment": { "entity": { "id": "pay_...", "order_id": "order_...", "amount": 4900,
+                             "status": "captured", "method": "card", "email": "...",
+                             "invoice_id": null, "notes": {...} } },
+    "order":   { "entity": { "id": "order_...", "amount": 4900, "amount_paid": 4900,
+                             "status": "paid", "receipt": "wp_monsoon-dusk_...",
+                             "notes": { "productId": "monsoon-dusk", "userId": "1" } } }
+  }
+}
+```
+
+### 6.3 Subscription event: `subscription.charged`
+
+It carries the subscription plus the payment for that billing cycle:
+
+```jsonc
+{
+  "event": "subscription.charged",
+  "contains": ["subscription", "payment"],
+  "payload": {
+    "subscription": { "entity": { "id": "sub_...", "plan_id": "plan_...", "status": "active",
+                                  "current_start": 1765400000, "current_end": 1768078400,
+                                  "paid_count": 2, "remaining_count": 10,
+                                  "notes": { "userId": "1", "email": "..." } } },
+    "payment":      { "entity": { "id": "pay_...", "amount": 9900, "status": "captured",
+                                  "invoice_id": "inv_...", "order_id": "order_..." } }
+  }
+}
+```
+
+Lifecycle events such as `subscription.cancelled` or `subscription.halted` may carry only the
+`subscription` object.
+
+### 6.4 Supported events and what the app does
+
+```text
+one-time
+  payment.authorized        money reserved (only matters with manual capture)     stored only
+  payment.captured          money taken                                           stored only (see 6.5)
+  payment.failed            attempt failed; buyer may retry in the same modal     stored only
+  order.paid                order fully paid                                      → purchases (6.6)
+  refund.created            refund requested                                      stored only
+  refund.processed          refund completed                                      stored only
+  refund.failed             refund failed                                         stored only
+  payment.dispute.*         chargebacks                                           stored only
+
+subscription                                                                     all → syncSubscription()
+  subscription.authenticated   mandate set up, first charge may come later
+  subscription.activated       first charge done, access starts
+  subscription.charged         each successful charge (with that payment)  + recordCharge() (5.12)
+  subscription.pending         renewal failed, Razorpay retries
+  subscription.halted          retries exhausted
+  subscription.cancelled       cancelled (now, or at the end of the cycle)
+  subscription.completed       all total_count cycles billed
+  subscription.paused / resumed / updated
+```
+
+`pnpm webhooks --register` enables `order.paid` plus every `subscription.*` event above. That's
+the set the handler acts on (`REQUIRED_EVENTS` in `scripts/webhooks.ts`). Anything else you
+enable is stored in `webhook_events` and acknowledged.
+
+### 6.5 Caveat: one renewal, several events
+
+A subscription renewal is billed through an **invoice**, and Razorpay creates an order for that
+invoice. Depending on which events are enabled, one ₹99 charge can arrive as:
+
+```text
+subscription.charged     subscription + payment (payment.invoice_id = inv_…)
+payment.captured         the same payment, again
+order.paid               the invoice's order (payment.invoice_id set, order.notes WITHOUT productId)
+```
+
+The handler copes with this:
+
+```ts
+if (event startsWith 'subscription.')  syncSubscription(...)        // the only subscription source of truth
+if (event == 'subscription.charged')   recordCharge(payment)         // billing history; payment_id PK dedupes
+if (event == 'order.paid') {
+  if (payment.invoice_id)               return                       // a renewal, not a one-time purchase
+  if (!findWallpaper(order.notes.productId)) return                  // an order this app did not create
+  recordPurchase(...)
+}
+// payment.captured is never acted on, so the duplicate is harmless
+```
+
+Rules that follow from it:
+
+```text
+- never count revenue from both subscription.charged and payment.captured
+  (Pass revenue = subscription_charges; one-time revenue = purchases)
+- recognise your own orders by the notes you set (productId), not by "it is an order"
+- keep payment.captured disabled unless you need it; the inspector reports it when enabled
+```
+
+### 6.6 Purchase history: `src/lib/purchases.ts`
+
+Two writers fill one row per order, whichever arrives first:
+
+```ts
+// fast path, buyer still on the page
+/api/verify-payment → recordPurchase({ orderId, paymentId, productId, userId, email: null, source: 'verify' })
+
+// reliable path, even if the tab was closed
+order.paid webhook  → recordPurchase({ orderId, paymentId, productId, userId, email: payment.email, source: 'webhook' })
+
+recordPurchase = INSERT … ON CONFLICT(order_id) DO UPDATE SET
+  payment_id   = COALESCE(new, old),
+  user_id      = COALESCE(old, new),         // keep the first known owner
+  email        = COALESCE(new, old),         // only the webhook knows the checkout email
+  seen_verify  = MAX(old, new),
+  seen_webhook = MAX(old, new)
+```
+
+```text
+seen_verify=1, seen_webhook=0   webhook not (yet) received: check registration with pnpm webhooks
+seen_verify=0, seen_webhook=1   buyer closed the tab before verify; still recorded
+```
+
+`/api/create-order` adds `notes.userId` when the buyer is logged in, so `/account` can list
+"Your purchases" with fresh download links. Anonymous purchases keep `user_id = NULL`. Access
+control is unchanged: downloads still need a signed token or an active Pass. The table is a
+record, not a gate.
+
+### 6.7 Handler: `src/pages/api/razorpay-webhook.ts`
+
+```ts
+if (!WEBHOOK_SECRET) return 503
+raw = await request.text()                                    // exact signed bytes; parse AFTER checking
+if (!timingSafeEqual(HMAC_SHA256(raw, WEBHOOK_SECRET), header['X-Razorpay-Signature'])) return 400
+evt = JSON.parse(raw)                                         // 400 if not JSON
+if (eventId = header['X-Razorpay-Event-Id'])
+  if (!insert webhook_events(id, event, received_at, body: raw)) return 200 { duplicate }
+try
+  subscription.*  → syncSubscription(evt.payload.subscription.entity.id)
+                    + subscription.charged → recordCharge(...)  // 5.12
+  order.paid      → handleOrderPaid(evt)                     // 6.5 + 6.6
+catch err
+  if (err.statusCode is 4xx) return 200 { ignored }           // permanent (e.g. unknown sub): retrying can't help
+  delete webhook_events(id); return 500                       // temporary: Razorpay retries, the retry is processed
+return 200
+```
+
+Design choices:
+
+```text
+re-fetch, don't apply payload   Razorpay may deliver events late, twice, or out of order.
+                                Fetching the current subscription makes every delivery
+                                idempotent: the DB always ends at Razorpay's latest state.
+dedupe by event id              retries carry the same id, so the work is done once
+store the raw body              audit trail, and lets `pnpm webhooks` check real payload shapes
+4xx → 200, other errors → 500   only retry what can succeed later
+answer fast                     Razorpay times out slow endpoints and treats them as failures
+```
+
+Delivery behaviour to expect from Razorpay:
+
+```text
+- any non-2xx or a timeout counts as a failure and is retried with backoff for a while
+- a webhook that keeps failing can be deactivated; the alert email is notified
+- test mode and live mode have separate webhooks, secrets and event ids
+- the stored secret is never returned by the API or the Dashboard: if you lose it, set a new one
+```
+
+### 6.8 Registering webhooks
+
+Razorpay does not discover your endpoint. You register a URL, a secret and the events to send.
+Each of test mode and live mode needs its own registration.
+
+**Dashboard (the usual way):** Account & Settings → Webhooks → Add New Webhook.
+
+```text
+Webhook URL      https://shop.example.com/api/razorpay-webhook
+Secret           any strong random string → the same value in RAZORPAY_WEBHOOK_SECRET on the server
+Alert email      notified when deliveries keep failing
+Active events    order.paid + subscription.* (6.4)
+```
+
+**API:** the SDK (`razorpay` 2.9.8) has `razorpay.webhooks.*` with two variants:
+
+```ts
+// your own account → /v1/webhooks   (what pnpm webhooks uses)
+razorpay.webhooks.all()                                    // list (verified to work with merchant test keys)
+razorpay.webhooks.create({ url, secret, alert_email, events: [...] })
+razorpay.webhooks.edit({ url, events, alert_email }, webhookId)
+razorpay.webhooks.delete(webhookId)
+
+// Partner accounts managing sub-merchants → /v2/accounts/:accountId/webhooks
+razorpay.webhooks.create(params, accountId)
+```
+
+Razorpay's public docs describe the webhook API mainly for Partner accounts. Listing works with
+ordinary merchant keys, but creating or editing may be refused for some accounts. The script then
+prints the exact values to enter in the Dashboard.
+
+### 6.9 Inspector script: `pnpm webhooks` (`scripts/webhooks.ts`)
+
+It is read-only by default and changes nothing unless `--register` is given. It runs on Node's
+built-in TypeScript support, with no build step.
+
+```sh
+pnpm webhooks                                              # inspect with RAZORPAY_WEBHOOK_URL / SITE_URL
+pnpm webhooks --url https://abc.trycloudflare.com          # inspect for this URL (path appended)
+pnpm webhooks --url https://abc.trycloudflare.com --register   # create, or add missing events
+pnpm webhooks --url https://shop.example.com --register --yes-live --alert-email ops@example.com
+pnpm webhooks --help
+```
+
+The URL is reconfigurable on purpose: every `cloudflared` quick tunnel gets a new hostname.
+
+```text
+precedence   --url  >  RAZORPAY_WEBHOOK_URL  >  SITE_URL       (a bare origin gets /api/razorpay-webhook)
+```
+
+What it checks, in order:
+
+```text
+1. configuration   keys present, test/live mode from the key prefix, RAZORPAY_WEBHOOK_SECRET set,
+                   target URL valid, https, publicly reachable host, path = /api/razorpay-webhook
+2. registered      lists every webhook: url, active, secret set, number of events; then warns on
+                     - no webhook for the target URL
+                     - missing events from REQUIRED_EVENTS
+                     - inactive webhook (Razorpay may disable after repeated failures)
+                     - webhook without a secret
+                     - other Backdrop URLs (old tunnels) that should be removed
+                     - payment.captured enabled (renewals arrive twice, 6.5)
+3. probe           unsigned POST → expect 400 (endpoint live) or 503 (server has no secret)
+                   signed POST of a harmless 'backdrop.probe' event, without an event id
+                   (nothing stored) → 200 means the server's secret equals this .env
+4. stored events   reads webhook_events from the local DB (read-only) and checks each body:
+                     entity == "event", created_at, contains[] ↔ payload.<k>.entity,
+                     expected objects per event (order.paid → order+payment, …),
+                     order ids order_…, subscription ids sub_…, notes.productId on order.paid
+                   plus counts: purchases and subscription charges (via webhook / via verify),
+                   downloads (via pass / via purchase token)
+5. register        only with --register: create (secret = RAZORPAY_WEBHOOK_SECRET, events =
+                   REQUIRED_EVENTS) or edit the existing one to add missing events.
+                   Refuses for non-public/non-https URLs, without a webhook secret, and for
+                   live keys unless --yes-live is given.
+```
+
+It ends with a summary and the exact command to run next, for example:
+
+```text
+Summary: 0 error(s), 1 warning(s) · read-only run, nothing changed
+Suggested next step:
+  pnpm webhooks --url https://abc.trycloudflare.com/api/razorpay-webhook --register
+```
+
+It exits with 1 when any check fails, so it can run in CI or a deploy script.
+
+### 6.10 Local testing with a tunnel
+
+```sh
+pnpm dev                                                   # http://localhost:4321
+cloudflared tunnel --url http://localhost:4321             # prints https://<random>.trycloudflare.com
+pnpm webhooks --url https://<random>.trycloudflare.com     # inspect: probe should pass
+pnpm webhooks --url https://<random>.trycloudflare.com --register
+# pay in test mode → watch "[webhook] …" lines in the dev server log
+pnpm webhooks --url https://<random>.trycloudflare.com     # stored events now get shape-checked
+```
+
+Each new tunnel gets a new hostname. Re-run with the new `--url --register`, then delete the old
+tunnel webhook in the Dashboard. The inspector flags it as "points at a Backdrop endpoint other
+than the target". The dev server only answers known hostnames. `astro.config.mjs` already allows
+`.trycloudflare.com` (`server.allowedHosts`). Add your ngrok or named-tunnel host there if you use one.
+
+The payload examples and event names in this section come from Razorpay's documentation and SDK
+types. Once a webhook is registered, run `pnpm webhooks` after a few real deliveries. The
+stored-event shape check confirms them against what Razorpay actually sent.
+
+---
+
+## 7. Accounts and sessions
+
+### 7.1 Magic-link login: `src/lib/auth.ts` and `src/pages/api/auth/*`
 
 ```text
 /login (static form) ── {email, next} ──▶ POST /api/auth/request-link
@@ -396,14 +775,14 @@ locals.user = getSessionUser(cookies.get('bd_session'))  // JOIN sessions/users 
 Static pages can't know who is logged in. The header's "Account" link always goes to `/account`
 (SSR), which redirects to `/login?next=/account` when there is no session.
 
-### 6.2 Email delivery: `src/lib/mailer.ts`
+### 7.2 Email delivery: `src/lib/mailer.ts`
 
 ```ts
 sendMagicLink(to, url)   // starter: console.info(url)
 // production: call your provider (Resend, SES, Postmark, SMTP) here
 ```
 
-### 6.3 CSRF and cookie choices
+### 7.3 CSRF and cookie choices
 
 ```text
 session cookie   HttpOnly (JS can't read it), SameSite=Lax (not sent on cross-site POST)
@@ -417,30 +796,38 @@ cross-origin     the Pass needs the site and the API on the same site (cookies).
 
 ---
 
-## 7. Data model: `src/lib/db.ts`
+## 8. Data model: `src/lib/db.ts`
 
 ```sql
 users          (id PK, email UNIQUE, created_at)
 sessions       (id PK, user_id → users, expires_at)
 login_tokens   (token_hash PK, email, next, expires_at, used_at)
-subscriptions  (id PK = sub_xxx, user_id → users, plan_id, status, current_end,
-                cancel_at_period_end, updated_at)
-webhook_events (id PK = event id, event, received_at)
+subscriptions  (id PK = sub_xxx, user_id → users, plan_id, status, current_start, current_end,
+                cancel_at_period_end, updated_at)                -- current state only
+webhook_events (id PK = event id, event, received_at, body)   -- raw JSON as delivered
+purchases      (order_id PK, payment_id, product_id, user_id → users NULL, email,
+                amount, currency, paid_at, seen_verify, seen_webhook)       -- one-time money
+subscription_charges (payment_id PK, subscription_id, user_id, invoice_id, amount, currency,
+                period_start, period_end, charged_at, seen_verify, seen_webhook) -- Pass money
+downloads      (id PK, product_id, user_id NULL, via 'purchase'|'pass', ref order_/sub_,
+                list_price, charged = 0, downloaded_at)                     -- usage, no money
 meta           (key PK, value)                 -- e.g. pass_plan_id
 ```
 
 ```ts
 getDb()   // lazily opens $DATA_DIR/backdrop.db, WAL mode, CREATE TABLE IF NOT EXISTS
+migrate() // forward-only: ALTER TABLE … ADD COLUMN for DBs made by older versions
+          //   webhook_events.body, subscriptions.current_start
 ```
 
-All times are unix **seconds**, the same unit Razorpay uses. One-time purchases write nothing.
+All times are unix **seconds**, the same unit Razorpay uses.
 
 Scaling note: SQLite works with one Node process. For several processes or hosts, move these
-tables to Postgres. Only `db.ts`, `auth.ts` and `pass.ts` touch SQL.
+tables to Postgres. Only `db.ts`, `auth.ts`, `pass.ts`, `purchases.ts`, `downloads.ts` and the webhook route touch SQL.
 
 ---
 
-## 8. Error handling
+## 9. Error handling
 
 ```text
 create-order            unknown product / amount < 100 paise      400
@@ -453,7 +840,9 @@ verify-payment          missing fields / signature mismatch       400 (nothing u
 subscription/verify     same, plus subscription not yours         400
 razorpay-webhook        no secret configured                      503
                         bad signature / bad JSON                  400
-                        sync failed                               500 (Razorpay retries)
+                        Razorpay 4xx while processing             200 { ignored } (permanent, no retry)
+                        other processing failure                  500 (Razorpay retries)
+                        duplicate event id                        200 { duplicate }
 download                bad token and no Pass                     403
 auth/callback           used or expired link                      303 → /login?error=expired
 
@@ -464,7 +853,7 @@ browser                 modal dismissed                           "not charged" 
 
 ---
 
-## 9. Security checklist
+## 10. Security checklist
 
 ```text
 [x] KEY_SECRET / WEBHOOK_SECRET only via astro:env/server (build fails if imported client-side)
@@ -477,14 +866,15 @@ browser                 modal dismissed                           "not charged" 
 [x] .env and data/ are git-ignored
 [ ] rate-limit /api/auth/request-link and /api/create-order (add at nginx or in middleware)
 [ ] real mailer in lib/mailer.ts
+[x] webhook raw bodies stored for audit (contain buyer email/contact: treat data/ as personal data)
 [ ] periodic cleanup of expired sessions / login_tokens / old webhook_events
 ```
 
 ---
 
-## 10. Testing
+## 11. Testing
 
-### 10.1 Local, without the Razorpay UI (curl)
+### 11.1 Local, without the Razorpay UI (curl)
 
 ```sh
 pnpm build
@@ -503,29 +893,28 @@ curl -X POST localhost:4331/api/razorpay-webhook -H "X-Razorpay-Signature: $SIG"
      -H 'X-Razorpay-Event-Id: evt_1' -d "$BODY"                    # 200; again -> duplicate
 ```
 
-### 10.2 Real test-mode payments
+### 11.2 Real test-mode payments
 
 ```text
 card   4100 2800 0000 1007 · CVV 123 · any future expiry
 UPI    test@razorpay
 ```
 
-To receive real webhooks on your laptop, expose the dev server and register the tunnel URL in
-the Dashboard:
-
-```sh
-cloudflared tunnel --url http://localhost:4321     # or: ngrok http 4321
-```
+To receive real webhooks on your laptop, follow 6.10: start a tunnel, then run
+`pnpm webhooks --url <tunnel> --register`.
 
 ---
 
-## 11. Extending
+## 12. Extending
 
 ```text
 more products            add to wallpapers[] in lib/products.ts (prices stay server-side)
 yearly pass              second PASS config + plan; pick the plan in subscription/create
 upgrade/downgrade        subscriptions.update(id, { plan_id, schedule_change_at: 'cycle_end' })
-record one-time buys     webhook on order.paid / payment.captured -> purchases table
+refund history           handle refund.processed → purchases.refunded_at
+reconcile                nightly: rows with seen_verify=1 but seen_webhook=0 → razorpay.orders.fetch;
+                         Pass: razorpay.invoices.all({ subscription_id }) vs subscription_charges
+artist revenue share     split subscription_charges per period by downloads.list_price
 refunds                  razorpay.payments.refund(payment_id, { amount })
 Postgres                 swap db.ts; keep the same function signatures in auth.ts / pass.ts
 ```

@@ -24,6 +24,7 @@ export interface SubscriptionRow {
   user_id: number;
   plan_id: string;
   status: string;
+  current_start: number | null;
   current_end: number | null;
   cancel_at_period_end: number;
   updated_at: number;
@@ -107,12 +108,13 @@ type RazorpaySub = Subscriptions.RazorpaySubscription;
 function upsertFromRazorpay(sub: RazorpaySub, userId: number): void {
   getDb()
     .prepare(
-      `INSERT INTO subscriptions (id, user_id, plan_id, status, current_end, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET status = excluded.status, current_end = excluded.current_end,
+      `INSERT INTO subscriptions (id, user_id, plan_id, status, current_start, current_end, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status = excluded.status, current_start = excluded.current_start,
+                                     current_end = excluded.current_end,
                                      updated_at = excluded.updated_at`,
     )
-    .run(sub.id, userId, sub.plan_id, sub.status, sub.current_end ?? null, now());
+    .run(sub.id, userId, sub.plan_id, sub.status, sub.current_start ?? null, sub.current_end ?? null, now());
 }
 
 // Pull the subscription from Razorpay and mirror it. Called after checkout,
@@ -133,4 +135,86 @@ export async function cancelAtPeriodEnd(sub: SubscriptionRow): Promise<Subscript
   await razorpay.subscriptions.cancel(sub.id, true); // cancel_at_cycle_end = 1
   getDb().prepare('UPDATE subscriptions SET cancel_at_period_end = 1 WHERE id = ?').run(sub.id);
   return syncSubscription(sub.id);
+}
+
+// ---- Billing history (subscription_charges) ----------------------------------------
+// One row per successful Pass payment. Two writers, upsert by payment_id:
+//   /api/subscription/verify   first charge, while the user is on the page  -> seen_verify = 1
+//   subscription.charged       every charge incl. renewals (reliable path)  -> seen_webhook = 1
+
+export interface ChargeInput {
+  paymentId: string;
+  subscriptionId: string;
+  userId: number | null;
+  invoiceId: string | null;
+  amount: number;
+  currency: string;
+  periodStart: number | null;
+  periodEnd: number | null;
+  chargedAt: number;
+  source: 'verify' | 'webhook';
+}
+
+export interface ChargeRow {
+  payment_id: string;
+  subscription_id: string;
+  user_id: number | null;
+  invoice_id: string | null;
+  amount: number;
+  currency: string;
+  period_start: number | null;
+  period_end: number | null;
+  charged_at: number;
+  seen_verify: number;
+  seen_webhook: number;
+}
+
+export function recordCharge(c: ChargeInput): void {
+  getDb()
+    .prepare(
+      `INSERT INTO subscription_charges (payment_id, subscription_id, user_id, invoice_id, amount, currency,
+                                         period_start, period_end, charged_at, seen_verify, seen_webhook)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(payment_id) DO UPDATE SET
+         user_id      = COALESCE(subscription_charges.user_id, excluded.user_id),
+         invoice_id   = COALESCE(excluded.invoice_id, subscription_charges.invoice_id),
+         period_start = COALESCE(excluded.period_start, subscription_charges.period_start),
+         period_end   = COALESCE(excluded.period_end, subscription_charges.period_end),
+         seen_verify  = MAX(subscription_charges.seen_verify, excluded.seen_verify),
+         seen_webhook = MAX(subscription_charges.seen_webhook, excluded.seen_webhook)`,
+    )
+    .run(
+      c.paymentId, c.subscriptionId, c.userId, c.invoiceId, c.amount, c.currency,
+      c.periodStart, c.periodEnd, c.chargedAt,
+      c.source === 'verify' ? 1 : 0, c.source === 'webhook' ? 1 : 0,
+    );
+}
+
+export function getUserCharges(userId: number): ChargeRow[] {
+  return getDb()
+    .prepare('SELECT * FROM subscription_charges WHERE user_id = ? ORDER BY charged_at DESC')
+    .all(userId) as unknown as ChargeRow[];
+}
+
+// First charge on the fast path. Best effort: the subscription.charged webhook records it anyway.
+// Only a CAPTURED payment is a charge (a card mandate may start with an authorization only).
+export async function recordFirstCharge(paymentId: string, sub: SubscriptionRow): Promise<void> {
+  try {
+    const p = await razorpay.payments.fetch(paymentId);
+    if (p.status !== 'captured') return;
+    recordCharge({
+      paymentId: p.id,
+      subscriptionId: sub.id,
+      userId: sub.user_id,
+      invoiceId: (p.invoice_id as string | null) ?? null,
+      amount: Number(p.amount),
+      currency: p.currency,
+      periodStart: sub.current_start,
+      periodEnd: sub.current_end,
+      chargedAt: p.created_at,
+      source: 'verify',
+    });
+  } catch (err) {
+    console.warn(`[pass] could not record first charge ${paymentId}:`, (err as { error?: { description?: string } }).error?.description ?? err);
+  }
 }
