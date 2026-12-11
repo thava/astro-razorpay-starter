@@ -1,5 +1,7 @@
 # Backdrop: Astro + Razorpay starter
 
+[![CI](https://github.com/thava/astro-razorpay-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/thava/astro-razorpay-starter/actions/workflows/ci.yml)
+
 A small shop for curated wallpapers that shows how to wire up **Razorpay** in Astro 7, using the
 Node adapter and Tailwind 4. It has two ways to pay:
 

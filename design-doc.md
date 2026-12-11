@@ -122,6 +122,14 @@ ALLOWED_ORIGINS          optional  server  CORS allowlist for /api/* (separate c
 PUBLIC_API_BASE_URL      optional  client  inlined at BUILD time; '' = same origin
 ```
 
+`RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are optional in the schema so that `pnpm build` (prerendering)
+needs no keys, e.g. in CI. `src/lib/razorpay.ts` requires them as soon as the server talks to Razorpay;
+without them, payment routes fail with "RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set". Prerendered
+pages import only key-free modules (`products.ts`, `pass-plan.ts`).
+
+CI (`.github/workflows/ci.yml`): on push to main and on pull requests, `pnpm install --frozen-lockfile`,
+`pnpm check`, `pnpm build` for both catalogues (default, live-test), with no secrets.
+
 Loading:
 
 ```sh

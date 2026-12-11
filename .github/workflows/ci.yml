@@ -1,0 +1,50 @@
+# CI: type-check and build on every push and pull request.
+# Needs no secrets: prerendered pages don't touch Razorpay, and server-only
+# variables (keys, webhook secret) are read at runtime, not at build time.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        catalog: [default, live-test] # both price catalogues must validate and build
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6 # version from package.json "packageManager"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Type-check (pnpm check)
+        run: pnpm check
+
+      - name: Build (CATALOG=${{ matrix.catalog }})
+        run: pnpm build
+        env:
+          CATALOG: ${{ matrix.catalog }}
+
+      - name: Verify build output
+        run: |
+          test -f dist/server/entry.mjs
+          test -f dist/client/index.html
+          ls dist/client/preview/*.svg > /dev/null
