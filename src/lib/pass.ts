@@ -1,9 +1,10 @@
-// Backdrop Pass: ₹99/month subscription that unlocks every wallpaper.
+// Backdrop Pass: subscription that unlocks every wallpaper (default ₹99/month,
+// configurable with PASS_AMOUNT_PAISE / PASS_PERIOD / PASS_INTERVAL).
 //
-//   plan          created once (env RAZORPAY_PASS_PLAN_ID, or via API on first use)
+//   plan          one per price+cycle (env RAZORPAY_PASS_PLAN_ID, or via API on first use)
 //   subscription  one per user; Razorpay is the source of truth, our DB mirrors it
 //   access        isEntitled(sub): status active/authenticated/pending and period not over
-import { RAZORPAY_PASS_PLAN_ID } from 'astro:env/server';
+import { PASS_AMOUNT_PAISE, PASS_INTERVAL, PASS_PERIOD, RAZORPAY_PASS_PLAN_ID } from 'astro:env/server';
 import { getDb, getMeta, now, setMeta } from './db';
 import { razorpay } from './razorpay';
 import type { User } from './auth';
@@ -12,10 +13,10 @@ import type { Subscriptions } from 'razorpay/dist/types/subscriptions';
 export const PASS = {
   name: 'Backdrop Pass',
   description: 'Unlimited 4K wallpaper downloads',
-  amountPaise: 9900,
+  amountPaise: PASS_AMOUNT_PAISE, // min 100 (₹1)
   currency: 'INR',
-  period: 'monthly' as const,
-  interval: 1,
+  period: PASS_PERIOD, // daily | weekly | monthly | yearly
+  interval: PASS_INTERVAL, // bill every N periods (Razorpay: daily needs N >= 7)
   totalCount: 12, // number of billing cycles; Razorpay requires a finite count
 };
 
@@ -64,8 +65,20 @@ let planIdPromise: Promise<string> | undefined;
 
 export function getPassPlanId(): Promise<string> {
   planIdPromise ??= (async () => {
-    if (RAZORPAY_PASS_PLAN_ID) return RAZORPAY_PASS_PLAN_ID;
-    const stored = getMeta('pass_plan_id');
+    if (RAZORPAY_PASS_PLAN_ID) {
+      // Pinned plan: the price shown on the site comes from PASS_*, so check they agree.
+      const pinned = await razorpay.plans.fetch(RAZORPAY_PASS_PLAN_ID);
+      if (Number(pinned.item.amount) !== PASS.amountPaise || pinned.period !== PASS.period || pinned.interval !== PASS.interval) {
+        console.warn(
+          `[pass] RAZORPAY_PASS_PLAN_ID ${pinned.id} is ${pinned.item.amount} paise / ${pinned.interval} ${pinned.period}, ` +
+            `but PASS_* says ${PASS.amountPaise} / ${PASS.interval} ${PASS.period}. Customers are charged the PLAN's price.`,
+        );
+      }
+      return RAZORPAY_PASS_PLAN_ID;
+    }
+    // Plans can't be edited, so remember one plan per price + cycle.
+    const metaKey = `pass_plan_id:${PASS.amountPaise}:${PASS.interval}:${PASS.period}`;
+    const stored = getMeta(metaKey);
     if (stored) return stored;
     const plan = await razorpay.plans.create({
       period: PASS.period,
@@ -73,7 +86,7 @@ export function getPassPlanId(): Promise<string> {
       item: { name: PASS.name, amount: PASS.amountPaise, currency: PASS.currency, description: PASS.description },
       notes: { app: 'backdrop' },
     });
-    setMeta('pass_plan_id', plan.id);
+    setMeta(metaKey, plan.id);
     console.info(`[pass] created plan ${plan.id}. Set RAZORPAY_PASS_PLAN_ID=${plan.id} to pin it.`);
     return plan.id;
   })().catch((err) => {
@@ -91,10 +104,12 @@ export class AlreadySubscribedError extends Error {}
 export async function createOrReuseSubscription(user: User): Promise<string> {
   const latest = getLatestSubscription(user.id);
   if (isEntitled(latest)) throw new AlreadySubscribedError('You already have an active Backdrop Pass.');
-  if (latest && REUSABLE_STATES.has(latest.status)) return latest.id;
+  const planId = await getPassPlanId();
+  // Reopen an unpaid checkout only if it is for the CURRENT plan (the price may have changed).
+  if (latest && REUSABLE_STATES.has(latest.status) && latest.plan_id === planId) return latest.id;
 
   const sub = await razorpay.subscriptions.create({
-    plan_id: await getPassPlanId(),
+    plan_id: planId,
     total_count: PASS.totalCount,
     customer_notify: 1, // Razorpay emails/SMSes the customer about charges
     notes: { userId: String(user.id), email: user.email }, // lets webhooks map sub -> user
@@ -131,10 +146,20 @@ export async function syncSubscription(subscriptionId: string): Promise<Subscrip
   return getSubscription(sub.id);
 }
 
-export async function cancelAtPeriodEnd(sub: SubscriptionRow): Promise<SubscriptionRow | null> {
-  await razorpay.subscriptions.cancel(sub.id, true); // cancel_at_cycle_end = 1
-  getDb().prepare('UPDATE subscriptions SET cancel_at_period_end = 1 WHERE id = ?').run(sub.id);
-  return syncSubscription(sub.id);
+// Cancel a subscription.
+//   'period_end'  cancel_at_cycle_end = 1: no more charges, access until current_end
+//   'now'         immediate: status -> cancelled, access ends now (no automatic refund)
+// 'authenticated' subscriptions have no billing cycle running yet, so Razorpay only
+// accepts an immediate cancel for them; that case is switched to 'now' automatically.
+export type CancelMode = 'period_end' | 'now';
+
+export async function cancelSubscription(sub: SubscriptionRow, mode: CancelMode): Promise<{ row: SubscriptionRow | null; mode: CancelMode }> {
+  const effective: CancelMode = sub.status === 'authenticated' ? 'now' : mode;
+  await razorpay.subscriptions.cancel(sub.id, effective === 'period_end');
+  if (effective === 'period_end') {
+    getDb().prepare('UPDATE subscriptions SET cancel_at_period_end = 1 WHERE id = ?').run(sub.id);
+  }
+  return { row: await syncSubscription(sub.id), mode: effective };
 }
 
 // ---- Billing history (subscription_charges) ----------------------------------------

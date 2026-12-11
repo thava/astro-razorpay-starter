@@ -106,6 +106,9 @@ RAZORPAY_KEY_SECRET      required  server  signs/validates checkout signatures, 
 RAZORPAY_WEBHOOK_SECRET  optional  server  validates webhooks ('' -> webhook endpoint answers 503)
 RAZORPAY_WEBHOOK_URL     optional  script  target for pnpm webhooks (or --url); default SITE_URL
 DEV_ALLOWED_HOSTS        optional  config  extra hostnames for pnpm dev (named tunnels), comma-separated
+PASS_AMOUNT_PAISE        optional  server  Pass price in paise (default 9900; min 100 = ₹1)   public: inlined at build
+PASS_PERIOD              optional  server  daily | weekly | monthly | yearly (default monthly)  public: inlined at build
+PASS_INTERVAL            optional  server  bill every N periods (default 1; daily needs >= 7)  public: inlined at build
 RAZORPAY_PASS_PLAN_ID    optional  server  pin the Pass plan ('' -> created on first use, stored in DB)
 DATA_DIR                 optional  server  SQLite location (default ./data)
 SITE_URL                 optional  server  public origin for magic links + Secure cookie decision
@@ -226,18 +229,25 @@ handler(resp) ── {payment_id, subscription_id, signature} ─▶ POST /api/s
 ### 5.3 Plan: `getPassPlanId()` in `src/lib/pass.ts`
 
 ```ts
-PASS = { name: 'Backdrop Pass', amountPaise: 9900, currency: 'INR',
-         period: 'monthly', interval: 1, totalCount: 12 }
+PASS = { name: 'Backdrop Pass', currency: 'INR', totalCount: 12,
+         amountPaise: PASS_AMOUNT_PAISE,           // env, default 9900; 100 = ₹1 for cheap testing
+         period: PASS_PERIOD, interval: PASS_INTERVAL }   // env, default monthly / 1
 
 getPassPlanId():                                 // memoised promise, shared by concurrent calls
-  if (env.RAZORPAY_PASS_PLAN_ID) return it       // production: pin it
-  if (meta['pass_plan_id'])      return it       // created earlier by this app
+  if (env.RAZORPAY_PASS_PLAN_ID)                 // production: pin it
+    plan = plans.fetch(id); warn if plan amount/period/interval != PASS_*   // site shows PASS_*,
+    return id                                                               // Razorpay charges the plan
+  key = `pass_plan_id:${amount}:${interval}:${period}`   // one plan per price + cycle
+  if (meta[key]) return it                       // created earlier by this app
   plan = razorpay.plans.create({ period, interval, item: { name, amount, currency } })
-  meta['pass_plan_id'] = plan.id                 // logged: "Set RAZORPAY_PASS_PLAN_ID=plan_…"
+  meta[key] = plan.id                            // logged: "Set RAZORPAY_PASS_PLAN_ID=plan_…"
 ```
 
+`PASS_*` are **public** server variables. They're inlined at build time, so the prerendered
+gallery shows the same price the server uses. Change them, then rebuild (or restart `pnpm dev`).
+
 A plan's price can't be edited. To change the price, create a new plan and point new
-subscriptions at it. Existing subscribers keep the old plan unless you change them with the
+subscriptions at it. Changing `PASS_*` does that automatically. Existing subscribers keep the old plan unless you change them with the
 update API (see 5.10).
 
 ### 5.4 Create subscription: `src/pages/api/subscription/create.ts`
@@ -246,7 +256,8 @@ update API (see 5.10).
 if (!locals.user) return 401 { login: true }      // client redirects to /login?next=<page>
 latest = getLatestSubscription(user.id)
 if (isEntitled(latest))        return 409 "already subscribed"
-if (latest.status == 'created') return { subscription_id: latest.id }   // reuse the unpaid checkout
+if (latest.status == 'created' && latest.plan_id == planId)
+  return { subscription_id: latest.id }           // reuse the unpaid checkout, only for the CURRENT plan
 sub = razorpay.subscriptions.create({
   plan_id, total_count: 12,                       // finite number of cycles is required
   customer_notify: 1,                             // Razorpay sends charge notifications
@@ -325,12 +336,30 @@ POST /api/subscription/create   409 when already entitled
 
 ### 5.10 Cancel and other management: `src/pages/api/subscription/cancel.ts`
 
-```ts
-require login, entitled subscription
-razorpay.subscriptions.cancel(id, true)        // cancel_at_cycle_end = 1: no refund, access until current_end
-db: cancel_at_period_end = 1
-syncSubscription(id)
+`/account` shows two buttons. Each needs a second click within 5 s to confirm
+(`data-confirm`), with no `window.confirm()` dialog:
+
+```text
+Cancel at period end   stop renewals, keep access until current_end      (hidden when already scheduled
+                                                                           or still 'authenticated')
+Cancel now             access ends immediately, no automatic refund
 ```
+
+```ts
+POST /api/subscription/cancel { when: 'period_end' | 'now' }       // default period_end
+require login, entitled subscription
+mode = sub.status == 'authenticated' ? 'now' : when      // no cycle running yet: Razorpay only allows 'now'
+razorpay.subscriptions.cancel(id, mode == 'period_end')  // true = cancel_at_cycle_end
+if (mode == 'period_end') db: cancel_at_period_end = 1   // isEntitled keeps access until current_end
+syncSubscription(id)                                     // 'now' → status cancelled → no access
+return { ok, status, mode }
+// the subscription.cancelled webhook syncs again later (harmless, idempotent)
+```
+
+Razorpay answers 400 "Subscription cannot be cancelled since no billing cycle is going on" for a
+period-end cancel when no cycle has been paid. The endpoint passes that message on as 400.
+
+After any cancel, Subscribe creates a fresh subscription (cancelled is neither entitled nor reusable).
 
 These are not built into the starter yet; the same pattern applies:
 
@@ -930,10 +959,40 @@ curl -X POST localhost:4331/api/razorpay-webhook -H "X-Razorpay-Signature: $SIG"
 
 ### 11.2 Real test-mode payments
 
+Test mode only works with test cards; real cards are rejected with test keys (and test cards
+are rejected with live keys). No real SMS OTP is sent: Razorpay shows a mock bank page.
+
 ```text
-card   4100 2800 0000 1007 · CVV 123 · any future expiry
-UPI    test@razorpay
+one-time        Visa 4100 2800 0000 1007 (domestic debit)
+subscriptions   Visa 4718 6091 0820 4366 (domestic credit, recurring-enabled)
+                Mastercard 5104 0155 5555 5558 (international credit)
+                Mastercard 5104 0600 0000 0008 (international debit)
+any card        random CVV, any future expiry; mock bank page → Success / Failure
+OTP (if asked)  4–10 digits → success, fewer than 4 → failure
 ```
+
+The one-time cards don't support recurring payments. With `4100 2800 0000 1007`, the subscription
+payment window refuses the card.
+
+Subscriptions in test mode:
+
+```text
+cheap testing         PASS_AMOUNT_PAISE=100 → ₹1 plan (restart pnpm dev)
+first payment         plan amount when the subscription starts now; a future start_at instead
+                      charges a ₹5 token amount that is refunded immediately
+renewals              not automatic in test mode: Dashboard → Subscriptions → the subscription →
+                      "Charge this now" (choose success or failure) → subscription.charged webhook
+failed charge         active → pending (next attempt moves by 1 day); 4 failures in a row → halted
+token window          a test card token lasts 3 days: simulate renewals within 3 days of subscribing
+update testing        only possible before any charge beyond the authentication payment
+```
+
+Sources: Razorpay docs, [test card details](https://razorpay.com/docs/payments/payments/test-card-details/)
+and [test subscriptions](https://razorpay.com/docs/payments/subscriptions/test/).
+
+**Live-mode website approval.** Razorpay checks the website registered on the account in live mode;
+test mode doesn't enforce it. Whether subdomains of an approved domain are covered isn't stated in
+the docs above, so confirm with Razorpay before going live on a new subdomain.
 
 To receive real webhooks on your laptop, follow 6.10: start a tunnel, then run
 `pnpm webhooks --url <tunnel> --register`.

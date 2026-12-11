@@ -24,7 +24,9 @@ cp .env.example .env     # put in your Razorpay TEST keys
 pnpm dev                 # http://localhost:4321
 ```
 
-Test payment: card `4100 2800 0000 1007`, CVV `123`, any future expiry. UPI: `test@razorpay`.
+Test payments (test mode, mock bank page → Success): one-time card `4100 2800 0000 1007`; subscriptions need a
+recurring-enabled test card such as `4718 6091 0820 4366`. Any CVV, any future expiry. Set `PASS_AMOUNT_PAISE=100`
+for a ₹1 Pass while testing.
 
 Backdrop Pass in dev: click **Subscribe**, sign in (the magic link is shown on the page in dev and printed
 in the server log), then subscribe. Your Razorpay test account must have Subscriptions and a recurring

@@ -56,6 +56,12 @@ export default defineConfig({
       RAZORPAY_WEBHOOK_SECRET: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
       // Backdrop Pass plan (plan_xxx). Empty = created via API on first use and remembered in the DB.
       RAZORPAY_PASS_PLAN_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
+      // Backdrop Pass price and billing cycle. PUBLIC server vars: inlined at build time, so the
+      // prerendered pages show the same price. Each combination gets its own Razorpay plan.
+      // Test cheaply with PASS_AMOUNT_PAISE=100 (₹1, Razorpay's minimum).
+      PASS_AMOUNT_PAISE: envField.number({ context: 'server', access: 'public', optional: true, default: 9900, int: true, gt: 99 }),
+      PASS_PERIOD: envField.enum({ context: 'server', access: 'public', optional: true, default: 'monthly', values: ['daily', 'weekly', 'monthly', 'yearly'] }),
+      PASS_INTERVAL: envField.number({ context: 'server', access: 'public', optional: true, default: 1, int: true, gt: 0 }),
       // SQLite file location (users, sessions, subscriptions).
       DATA_DIR: envField.string({ context: 'server', access: 'secret', optional: true, default: './data' }),
       // Public origin used in magic-link emails, e.g. https://shop.example.com. Empty = request origin.
