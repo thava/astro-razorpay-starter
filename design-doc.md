@@ -105,6 +105,7 @@ RAZORPAY_KEY_ID          required  server  public key, sent to the browser with 
 RAZORPAY_KEY_SECRET      required  server  signs/validates checkout signatures, calls the API
 RAZORPAY_WEBHOOK_SECRET  optional  server  validates webhooks ('' -> webhook endpoint answers 503)
 RAZORPAY_WEBHOOK_URL     optional  script  target for pnpm webhooks (or --url); default SITE_URL
+DEV_ALLOWED_HOSTS        optional  config  extra hostnames for pnpm dev (named tunnels), comma-separated
 RAZORPAY_PASS_PLAN_ID    optional  server  pin the Pass plan ('' -> created on first use, stored in DB)
 DATA_DIR                 optional  server  SQLite location (default ./data)
 SITE_URL                 optional  server  public origin for magic links + Secure cookie decision
@@ -737,8 +738,42 @@ pnpm webhooks --url https://<random>.trycloudflare.com     # stored events now g
 
 Each new tunnel gets a new hostname. Re-run with the new `--url --register`, then delete the old
 tunnel webhook in the Dashboard. The inspector flags it as "points at a Backdrop endpoint other
-than the target". The dev server only answers known hostnames. `astro.config.mjs` already allows
-`.trycloudflare.com` (`server.allowedHosts`). Add your ngrok or named-tunnel host there if you use one.
+than the target". The dev server only answers known hostnames (`server.allowedHosts`). Requests through any other
+host get **403 Blocked request**:
+
+```ts
+// astro.config.mjs
+allowedHosts: ['.trycloudflare.com', ...DEV_ALLOWED_HOSTS.split(',')]
+// DEV_ALLOWED_HOSTS comes from the shell, else from .env (parsed with node:util parseEnv,
+// because Astro hasn't loaded .env yet when it reads the config). URLs/ports are reduced to the host.
+```
+
+Always allowed without listing: `localhost`, `*.localhost`, any IP address (e.g. a phone on
+your LAN via `192.168.x.x`) and `*.trycloudflare.com`. `DEV_ALLOWED_HOSTS` is only for real
+hostnames such as a named tunnel or `mybox.local`. A built server (`pnpm start`) has no host check.
+
+**Named tunnel** (a fixed hostname on your own domain, e.g. `rp-test.example.com` → `localhost:4123`):
+
+```sh
+# .env
+SITE_URL=https://rp-test.example.com          # magic links + Secure cookie
+RAZORPAY_WEBHOOK_URL=https://rp-test.example.com
+RAZORPAY_WEBHOOK_SECRET=<long random string>
+DEV_ALLOWED_HOSTS=rp-test.example.com
+ALLOWED_ORIGINS=                              # empty: page and API share the tunnel origin, no CORS
+PUBLIC_API_BASE_URL=                          # empty
+
+pnpm astro dev stop && pnpm dev --port 4123   # restart: .env is read at startup; port = tunnel target
+pnpm webhooks                                 # read-only check of the tunnel URL
+pnpm webhooks --register                      # create the test-mode webhook
+```
+
+```text
+cookies   host-only for the tunnel host, HttpOnly, SameSite=Lax, Secure (browser ↔ Cloudflare is https,
+          even though cloudflared ↔ localhost is http). Do the whole session on the tunnel host:
+          a login there is not a login on localhost.
+CORS      none needed: everything is same-origin through the tunnel.
+```
 
 The payload examples and event names in this section come from Razorpay's documentation and SDK
 types. Once a webhook is registered, run `pnpm webhooks` after a few real deliveries. The

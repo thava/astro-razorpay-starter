@@ -1,4 +1,6 @@
 // @ts-check
+import { existsSync, readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { defineConfig, envField } from 'astro/config';
 
 import node from '@astrojs/node';
@@ -14,6 +16,16 @@ import tailwindcss from '@tailwindcss/vite';
 // Pages are prerendered by default ('static'). A route opts in to on-demand
 // rendering with `export const prerender = false` (every file under /api does).
 
+// Extra hostnames the DEV server answers to (named tunnels, LAN names), from the shell
+// or .env: DEV_ALLOWED_HOSTS=rp-test.example.com,.example.org  (".x" = x and its subdomains).
+// Astro does not load .env before reading this file, so parse it here (shell wins).
+const devAllowedHosts = (
+  process.env.DEV_ALLOWED_HOSTS ?? (existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')).DEV_ALLOWED_HOSTS : '') ?? ''
+)
+  .split(',')
+  .map((h) => h.trim().replace(/^https?:\/\//, '').replace(/[/:].*$/, '')) // accept URLs, keep the host
+  .filter(Boolean);
+
 // https://astro.build/config
 export default defineConfig({
   output: 'static',
@@ -23,9 +35,12 @@ export default defineConfig({
     server: './server',
     format: 'directory', // /purchase -> purchase/index.html style URLs
   },
-  // Dev server: accept requests through cloudflared quick tunnels (webhook testing).
+  // Dev server only (pnpm dev): hostnames it accepts besides localhost.
+  // Always allowed: localhost, *.localhost, IP addresses, plus *.trycloudflare.com below.
+  // Named hosts (named tunnels, LAN names) via DEV_ALLOWED_HOSTS.
+  // A built server (pnpm start) has no host check.
   server: {
-    allowedHosts: ['.trycloudflare.com'],
+    allowedHosts: ['.trycloudflare.com', ...devAllowedHosts],
   },
   adapter: node({
     mode: 'standalone',
