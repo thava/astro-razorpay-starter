@@ -1,0 +1,38 @@
+{
+  "$comment": "Wallpaper catalogue. Select with CATALOG=<file name without .json> (default: default). price is in INR (min 1, up to 2 decimals). style: waves | orbs | peaks | grid. colors: 3 hex colours.",
+  "currency": "INR",
+  "wallpapers": [
+    {
+      "id": "monsoon-dusk",
+      "title": "Monsoon Dusk",
+      "description": "Layered waves in deep teal and violet.",
+      "price": 49,
+      "style": "waves",
+      "colors": ["#0f2027", "#2c5364", "#a18cd1"]
+    },
+    {
+      "id": "saffron-orbs",
+      "title": "Saffron Orbs",
+      "description": "Soft glowing orbs on a warm saffron gradient.",
+      "price": 99,
+      "style": "orbs",
+      "colors": ["#ff9933", "#ff5e62", "#fff1c1"]
+    },
+    {
+      "id": "himalayan-peaks",
+      "title": "Himalayan Peaks",
+      "description": "Minimal mountain ridges at first light.",
+      "price": 149,
+      "style": "peaks",
+      "colors": ["#1e3c72", "#2a5298", "#f8cdda"]
+    },
+    {
+      "id": "neon-grid",
+      "title": "Neon Grid",
+      "description": "Retro synthwave horizon with a glowing grid.",
+      "price": 199,
+      "style": "grid",
+      "colors": ["#12002b", "#ff2fd2", "#00e5ff"]
+    }
+  ]
+}

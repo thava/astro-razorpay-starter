@@ -59,7 +59,8 @@ astro.config.mjs                    output split, typed env schema
 src/middleware.ts                   session -> locals.user, CORS for /api/*
 src/env.d.ts                        App.Locals typing
 
-src/lib/products.ts                 wallpaper catalogue + prices (server is the source of truth)
+src/lib/products.ts                 loads + validates the catalogue (server is the source of truth for prices)
+src/catalog/*.json                  catalogues: default.json, live-test.json (₹1–₹3); pick with CATALOG
 src/lib/wallpaper-svg.ts            generates preview / 4K SVG art
 src/lib/razorpay.ts                 SDK client, signature checks, download tokens, error mapping
 src/lib/db.ts                       SQLite open + schema
@@ -107,6 +108,7 @@ RAZORPAY_KEY_ID          required  server  public key, sent to the browser with 
 RAZORPAY_KEY_SECRET      required  server  signs/validates checkout signatures, calls the API
 RAZORPAY_WEBHOOK_SECRET  optional  server  validates webhooks ('' -> webhook endpoint answers 503)
 RAZORPAY_WEBHOOK_URL     optional  script  target for pnpm webhooks (or --url); default SITE_URL
+CATALOG                  optional  server  src/catalog/<name>.json (default | live-test)      public: inlined at build
 APP_NAME                 optional  server  readable app/website name in notes.app, e.g. shop-web (default backdrop) (6.11)
 APP_INSTANCE_ID          optional  server  tag on Razorpay objects (notes.instance); '' = generated per DB (6.11)
 DEV_ALLOWED_HOSTS        optional  config  extra hostnames for pnpm dev (named tunnels), comma-separated
@@ -146,7 +148,39 @@ handler(resp) ── {order_id, payment_id, signature} ─▶ POST /api/verify-p
 GET /purchase?token=…  (SSR receipt)  →  GET /api/download/:id?token=…  (4K SVG)
 ```
 
-### 4.2 Create order: `src/pages/api/create-order.ts`
+### 4.2 Catalogue: `src/catalog/*.json` → `src/lib/products.ts`
+
+Prices and products come from a JSON file, so changing them needs no code change:
+
+```jsonc
+// src/catalog/live-test.json
+{
+  "currency": "INR",
+  "wallpapers": [
+    { "id": "monsoon-dusk", "title": "Monsoon Dusk", "description": "…",
+      "price": 1,                  // INR, min 1, up to 2 decimals (1.5 → 150 paise)
+      "style": "waves",            // waves | orbs | peaks | grid
+      "colors": ["#0f2027", "#2c5364", "#a18cd1"] }
+  ]
+}
+```
+
+```ts
+files = import.meta.glob('../catalog/*.json', { eager: true })   // all bundled at build time
+wallpapers = validate(files[`../catalog/${CATALOG}.json`])      // CATALOG env, default "default"
+//   unknown CATALOG → error listing available names
+//   id: lowercase/digits/'-', unique · price ≥ 1 INR, ≤ 2 decimals → pricePaise
+//   style in the list · 3 hex colours · title + description required
+```
+
+`CATALOG` is a **public** server variable, inlined at build time like `PASS_*`. The prerendered
+gallery and the order endpoint therefore always use the same prices. Switch catalogues by
+rebuilding (`CATALOG=live-test pnpm build`) or restarting `pnpm dev`.
+
+JSON instead of YAML: no parser dependency, and editors validate it. Keep product ids stable
+across catalogues: purchases, download tokens and settlement reports refer to them.
+
+### 4.3 Create order: `src/pages/api/create-order.ts`
 
 ```ts
 product = findWallpaper(body.productId)            // 400 if unknown
@@ -161,7 +195,7 @@ return { order_id, amount, currency, key_id }
 // SDK error: 401 -> 401 (bad keys), other 4xx -> 400, otherwise 500
 ```
 
-### 4.3 Verify: `src/pages/api/verify-payment.ts`
+### 4.4 Verify: `src/pages/api/verify-payment.ts`
 
 ```ts
 require razorpay_order_id, razorpay_payment_id, razorpay_signature   // else 400
@@ -172,7 +206,7 @@ token   = createDownloadToken(product.id, order_id)                   // 24h
 return { success, downloadUrl: `/api/download/${id}?token=…`, purchaseUrl: `/purchase?token=…` }
 ```
 
-### 4.4 Stateless download token: `src/lib/razorpay.ts`
+### 4.5 Stateless download token: `src/lib/razorpay.ts`
 
 ```ts
 payload = base64url({ p: productId, o: orderId, exp: now + 24h })
@@ -180,7 +214,7 @@ token   = payload + "." + HMAC_SHA256(payload, HMAC("download-token-v1", KEY_SEC
 // read: recompute HMAC, timingSafeEqual, check exp. No DB row needed.
 ```
 
-### 4.5 Purchase history
+### 4.6 Purchase history
 
 `verify-payment` records the purchase, and the `order.paid` webhook records it again (or for the
 first time, if the tab was closed). Both upsert the same row. See 6.6. Each download made with
@@ -1123,7 +1157,7 @@ To receive real webhooks on your laptop, follow 6.10: start a tunnel, then run
 ## 12. Extending
 
 ```text
-more products            add to wallpapers[] in lib/products.ts (prices stay server-side)
+more products            add to src/catalog/<name>.json (prices stay server-side)
 yearly pass              second PASS config + plan; pick the plan in subscription/create
 upgrade/downgrade        subscriptions.update(id, { plan_id, schedule_change_at: 'cycle_end' })
 refund history           handle refund.processed → purchases.refunded_at
@@ -1357,3 +1391,41 @@ pnpm settlements --from 2026-12-01 --to 2026-12-31 --format csv   # then: total_
 Test mode reports `tax = 0`. Differences against the invoice usually come from refunds,
 adjustments or payments outside the range. Razorpay's invoice timing and the place-of-supply
 split are Razorpay's and your accountant's call; this report only adds up what the API returns.
+
+---
+
+## 14. Going live: testing with real money
+
+Use tiny prices and the live keys. Each payment is real (refund it from the Dashboard
+afterwards), and Razorpay's fee plus GST is charged even on ₹1.
+
+```sh
+# .env (live)
+RAZORPAY_KEY_ID=rzp_live_…            RAZORPAY_KEY_SECRET=…
+CATALOG=live-test                     # ₹1 / ₹2 / ₹3 / ₹1.50 wallpapers
+PASS_AMOUNT_PAISE=100                 # ₹1 Pass
+APP_NAME=<your-app>-web               APP_INSTANCE_ID=prod   # or a separate live-test id
+SITE_URL=https://<host>               RAZORPAY_WEBHOOK_URL=https://<host>
+RAZORPAY_WEBHOOK_SECRET=<new, live-only secret>
+DATA_DIR=./data-live                  # keep live records apart from test ones
+```
+
+```text
+checklist
+[ ] live keys generated (Dashboard in Live mode → API keys); test keys stay for dev
+[ ] website/domain approved for live payments in Razorpay
+[ ] live webhook registered: pnpm webhooks (read-only) → pnpm webhooks --register --yes-live
+    (test and live webhooks, secrets and events are separate)
+[ ] Subscriptions enabled for the live account if you test the Pass; real cards must support e-mandates
+[ ] RAZORPAY_PASS_PLAN_ID: let the app create the live ₹1 plan, then pin it (logged id)
+[ ] restart / rebuild after changing CATALOG or PASS_* (inlined at build)
+[ ] after testing: refund payments in the Dashboard, cancel the Pass, switch CATALOG back to default
+[ ] next day: pnpm settlements --from <day> --to <day> → first real settlement; expect balanced=true
+    and real GST in tax_paise (13.7, 13.8)
+```
+
+IP whitelisting, if enabled on the account, applies to **outbound** API calls from your server to
+Razorpay. The source IP is the server's egress IP (your ISP's IP on a laptop), not the Cloudflare
+tunnel. Production should run on a host with a static egress IP. For dev, use test keys, or route
+egress through a static-IP VPS (e.g. WireGuard). Inbound webhooks need no whitelisting through a
+tunnel: the signature check protects them.

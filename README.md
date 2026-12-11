@@ -26,7 +26,7 @@ pnpm dev                 # http://localhost:4321
 
 Test payments (test mode, mock bank page → Success): one-time card `4100 2800 0000 1007`; subscriptions need a
 recurring-enabled test card such as `4718 6091 0820 4366`. Any CVV, any future expiry. Set `PASS_AMOUNT_PAISE=100`
-for a ₹1 Pass while testing.
+for a ₹1 Pass while testing, and `CATALOG=live-test` for ₹1–₹3 wallpapers (design-doc.md §14 for live tests).
 
 Backdrop Pass in dev: click **Subscribe**, sign in (the magic link is shown on the page in dev and printed
 in the server log), then subscribe. Your Razorpay test account must have Subscriptions and a recurring
@@ -72,7 +72,8 @@ GET /api/download/:id?token=… ──▶ 4K SVG (403 if the token is bad, expir
 | Path | Role |
 |---|---|
 | `astro.config.mjs` | `output: 'static'`, client/server out dirs, typed env vars |
-| `src/lib/products.ts` | Catalogue and prices (server is the source of truth) |
+| `src/catalog/*.json` | Catalogues (`default`, `live-test` ₹1–₹3); pick with `CATALOG` |
+| `src/lib/products.ts` | Loads and validates the catalogue (server is the source of truth) |
 | `src/lib/razorpay.ts` | SDK client, signature check, download tokens (server-only) |
 | `src/lib/wallpaper-svg.ts` | Generates the preview and 4K SVG art |
 | `src/pages/api/create-order.ts` | `POST`: creates the order |

@@ -56,6 +56,9 @@ export default defineConfig({
       RAZORPAY_WEBHOOK_SECRET: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
       // Backdrop Pass plan (plan_xxx). Empty = created via API on first use and remembered in the DB.
       RAZORPAY_PASS_PLAN_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
+      // Wallpaper catalogue file: src/catalog/<CATALOG>.json (default | live-test | your own).
+      // PUBLIC server var: inlined at build time, like the Pass price below.
+      CATALOG: envField.string({ context: 'server', access: 'public', optional: true, default: 'default' }),
       // Backdrop Pass price and billing cycle. PUBLIC server vars: inlined at build time, so the
       // prerendered pages show the same price. Each combination gets its own Razorpay plan.
       // Test cheaply with PASS_AMOUNT_PAISE=100 (₹1, Razorpay's minimum).
