@@ -4,22 +4,15 @@
 //   plan          one per price+cycle (env RAZORPAY_PASS_PLAN_ID, or via API on first use)
 //   subscription  one per user; Razorpay is the source of truth, our DB mirrors it
 //   access        isEntitled(sub): status active/authenticated/pending and period not over
-import { PASS_AMOUNT_PAISE, PASS_INTERVAL, PASS_PERIOD, RAZORPAY_PASS_PLAN_ID } from 'astro:env/server';
+import { RAZORPAY_PASS_PLAN_ID } from 'astro:env/server';
 import { getDb, getMeta, now, setMeta } from './db';
 import { razorpay } from './razorpay';
 import type { User } from './auth';
 import { instanceNotes, ownershipOf } from './instance';
 import type { Subscriptions } from 'razorpay/dist/types/subscriptions';
 
-export const PASS = {
-  name: 'Backdrop Pass',
-  description: 'Unlimited 4K wallpaper downloads',
-  amountPaise: PASS_AMOUNT_PAISE, // min 100 (₹1)
-  currency: 'INR',
-  period: PASS_PERIOD, // daily | weekly | monthly | yearly
-  interval: PASS_INTERVAL, // bill every N periods (Razorpay: daily needs N >= 7)
-  totalCount: 12, // number of billing cycles; Razorpay requires a finite count
-};
+import { PASS } from './pass-plan';
+export { PASS }; // price/cycle config lives in pass-plan.ts (no secrets, safe for prerendering)
 
 export interface SubscriptionRow {
   id: string;

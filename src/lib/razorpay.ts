@@ -5,6 +5,11 @@ import { Buffer } from 'node:buffer';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET } from 'astro:env/server';
 
+// Required at runtime (optional in the env schema only so builds need no keys).
+if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET) {
+  throw new Error('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be set (see .env.example)');
+}
+
 export const keyId = RAZORPAY_KEY_ID;
 
 export const razorpay = new Razorpay({ key_id: RAZORPAY_KEY_ID, key_secret: RAZORPAY_KEY_SECRET });

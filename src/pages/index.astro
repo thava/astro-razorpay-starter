@@ -3,7 +3,7 @@ import Layout from '../layouts/Layout.astro';
 import SiteHeader from '../components/SiteHeader.astro';
 import WallpaperCard from '../components/WallpaperCard.astro';
 import { wallpapers } from '../lib/products';
-import { PASS } from '../lib/pass';
+import { PASS } from '../lib/pass-plan'; // config only: prerendering must not need API keys
 import { formatINR } from '../lib/products';
 ---
 

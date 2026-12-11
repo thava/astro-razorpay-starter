@@ -49,8 +49,10 @@ export default defineConfig({
   env: {
     schema: {
       // Server-only secrets. Astro refuses to bundle them into client code.
-      RAZORPAY_KEY_ID: envField.string({ context: 'server', access: 'secret' }),
-      RAZORPAY_KEY_SECRET: envField.string({ context: 'server', access: 'secret' }),
+      // Optional HERE so `astro build` (prerendering) works without keys, e.g. in CI;
+      // src/lib/razorpay.ts requires them when the server actually talks to Razorpay.
+      RAZORPAY_KEY_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
+      RAZORPAY_KEY_SECRET: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
 
       // Webhook secret set in Dashboard -> Webhooks. Empty = /api/razorpay-webhook answers 503.
       RAZORPAY_WEBHOOK_SECRET: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
