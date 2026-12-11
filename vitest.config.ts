@@ -12,7 +12,7 @@ const unitEnv = {
   RAZORPAY_WEBHOOK_SECRET: 'unit-webhook-secret',
   APP_NAME: 'shop-web',
   APP_INSTANCE_ID: 'unit',
-  DATA_DIR: './node_modules/.cache/backdrop-unit',
+  DATA_DIR: './node_modules/.cache/digital-shop-unit',
 };
 // astro:env is resolved in THIS (main) process, so the fake values go into process.env here
 // (test.env alone only reaches the workers). API/integration tests start servers as child

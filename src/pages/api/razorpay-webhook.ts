@@ -102,7 +102,7 @@ function handleOrderPaid(evt: WebhookEvent): void {
   const legacyKnown = owner === 'legacy' && !!getDb().prepare('SELECT 1 FROM purchases WHERE order_id = ?').get(order.id);
   const product = findWallpaper(order.notes?.productId);
   if ((owner !== 'ours' && !legacyKnown) || !product) {
-    console.info(`[webhook] order.paid ${order.id}: ${product ? owner : 'not a Backdrop one-time order'}, ignored`);
+    console.info(`[webhook] order.paid ${order.id}: ${product ? owner : 'not a one-time order of this shop'}, ignored`);
     return;
   }
 

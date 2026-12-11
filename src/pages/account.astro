@@ -15,7 +15,7 @@ if (!user) return Astro.redirect('/login?next=/account', 303);
 
 const sub = getLatestSubscription(user.id);
 const entitled = isEntitled(sub);
-const charges = getUserCharges(user.id); // Pass billing history
+const charges = getUserCharges(user.id); // subscription billing history
 const passDownloads = getPassDownloads(user.id).flatMap((d) => {
   const w = findWallpaper(d.product_id);
   return w ? [{ ...d, w }] : [];
@@ -32,7 +32,7 @@ const fmtDate = (unix: number | null | undefined) =>
 Astro.response.headers.set('Cache-Control', 'private, no-store');
 ---
 
-<Layout title="Account · Backdrop">
+<Layout title="Account · Digital Shop">
   <SiteHeader />
   <main class="mx-auto max-w-4xl px-6 py-12">
     <div class="flex items-center justify-between gap-4">
@@ -84,7 +84,7 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
         ) : (
           <div class="mt-2 text-sm text-stone-300">
             <p>
-              {sub ? `Status: ${sub.status}. ` : ''}Get every wallpaper for {formatINR(PASS.amountPaise)}/month.
+              {sub ? `Status: ${sub.status}. ` : ''}Download everything for {formatINR(PASS.amountPaise)}/month.
             </p>
             <button
               data-subscribe
@@ -122,9 +122,9 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
     {
       passDownloads.length > 0 && (
         <section class="mt-10">
-          <h2 class="text-lg font-semibold">Downloaded with your Pass</h2>
+          <h2 class="text-lg font-semibold">Downloaded with your subscription</h2>
           <p class="mt-1 text-sm text-stone-400">
-            {passDownloads.length} wallpaper(s) · charged ₹0 per download · {formatINR(passValue)} at single prices
+            {passDownloads.length} item(s) · charged ₹0 per download · {formatINR(passValue)} at single prices
           </p>
           <ul class="mt-4 divide-y divide-stone-800 rounded-xl border border-stone-800">
             {passDownloads.map((d) => (

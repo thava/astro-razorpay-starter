@@ -1,13 +1,17 @@
-# Backdrop: Astro + Razorpay starter
+# Digital Shop: Astro + Razorpay starter
 
 [![CI](https://github.com/thava/astro-razorpay-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/thava/astro-razorpay-starter/actions/workflows/ci.yml)
 
-A small shop for curated wallpapers that shows how to wire up **Razorpay** in Astro 7, using the
-Node adapter and Tailwind 4. It has two ways to pay:
+**Digital Shop** sells downloadable digital assets and shows how to take payments with **Razorpay**
+in Astro 7 (Node adapter, Tailwind 4). It starts with background images; more kinds of assets, such as
+desktop mockups, can be added through the catalogue (`src/catalog/*.json`).
 
-- **One-time purchase** (Standard Checkout with orders). A signed link unlocks the 4K download. No database.
-- **Backdrop Pass** (Subscriptions, ₹99/month). Every download, with magic-link login, SQLite
-  (built into Node) and webhooks.
+Customers can pay in two ways:
+
+- **Buy one item** (Razorpay Standard Checkout with an order). After payment, a signed link unlocks
+  the full-resolution download.
+- **Digital Shop Subscription** (Razorpay Subscriptions, ₹99/month by default). Subscribers download
+  everything. This adds email sign-in, a small SQLite database (built into Node) and webhooks.
 
 **Read [`design-doc.md`](design-doc.md)** for the full design and implementation guide.
 
@@ -28,13 +32,35 @@ pnpm test                # unit + API tests (offline; run pnpm build first)
 pnpm check:env           # preflight: secrets, test/live mode, config values (--online verifies the keys)
 ```
 
-Test payments (test mode, mock bank page → Success): one-time card `4100 2800 0000 1007`; subscriptions need a
-recurring-enabled test card such as `4718 6091 0820 4366`. Any CVV, any future expiry. Set `PASS_AMOUNT_PAISE=100`
-for a ₹1 Pass while testing, and `CATALOG=live-test` for ₹1–₹3 wallpapers (design-doc.md §14 for live tests).
+### Try a purchase (test mode)
 
-Backdrop Pass in dev: click **Subscribe**, sign in (the magic link is shown on the page in dev and printed
-in the server log), then subscribe. Your Razorpay test account must have Subscriptions and a recurring
-payment method enabled. Renewals arrive by webhook; see design-doc.md §6.10 for the tunnel and `pnpm webhooks` setup.
+1. Click **Buy** on any item.
+2. Pay with the test card `4100 2800 0000 1007`, any CVV and any future expiry.
+3. On Razorpay's mock bank page, choose **Success**. The download link appears on the page.
+
+### Try the subscription (test mode)
+
+1. Click **Subscribe**.
+2. Sign in with any email address. In `pnpm dev` there is no real email: the sign-in link is shown
+   on the page and printed in the terminal. Open it.
+3. Click **Subscribe** again and pay with the subscription test card `4718 6091 0820 4366`. The
+   one-time card above doesn't support recurring payments.
+4. Choose **Success** on the mock bank page. Your account page now shows the subscription and every
+   item to download.
+
+For this to work, your Razorpay test account needs **Subscriptions** enabled and at least one
+recurring payment method (cards, UPI AutoPay or e-mandate).
+
+The first payment is confirmed on the page. Everything after it (monthly renewals, failed charges,
+cancellations) only reaches the app through **webhooks**, which need a public URL. For local testing,
+expose your dev server with a tunnel and register it; see design-doc.md §6.10 and `pnpm webhooks`.
+
+### Cheap prices for testing
+
+```sh
+PASS_AMOUNT_PAISE=100    # ₹1 subscription
+CATALOG=live-test        # items at ₹1–₹3 (design-doc.md §14 before using live keys)
+```
 
 ## Webhooks
 
@@ -87,7 +113,7 @@ GET /api/download/:id?token=… ──▶ 4K SVG (403 if the token is bad, expir
 | `src/pages/purchase.astro` | SSR receipt page (`prerender = false`) |
 | `src/middleware.ts` | Session -> `locals.user`; CORS for `/api/*` |
 | `src/lib/db.ts`, `auth.ts`, `pass.ts` | SQLite, magic-link sessions, subscription logic |
-| `src/pages/api/subscription/*` | Pass: create, verify, cancel |
+| `src/pages/api/subscription/*` | Subscription: create, verify, cancel |
 | `src/pages/api/razorpay-webhook.ts` | Webhooks: `subscription.*` + `order.paid` purchase history |
 | `src/lib/purchases.ts` | One-time purchase history (verify + webhook) |
 | `scripts/settlements.ts` | `pnpm settlements`: settlement / reconciliation reports for ERPs (json + csv) |
@@ -129,7 +155,7 @@ export const prerender = false;   // src/pages/api/**, src/pages/purchase.astro
 ```sh
 pnpm build
 HOST=127.0.0.1 PORT=4321 pnpm start          # scripts/start.mjs: refuses to start without Razorpay keys + webhook secret
-rsync -a dist/client/ /srv/backdrop/dist/client/   # web server root
+rsync -a dist/client/ /srv/digital-shop/dist/client/   # web server root
 ```
 
 **Same origin (recommended).** The web server serves `dist/client` and proxies the rest to Node.
@@ -137,14 +163,14 @@ See [`deploy/nginx.conf`](deploy/nginx.conf):
 
 ```nginx
 location /_astro/ { try_files $uri =404; }                 # immutable, cached 1y
-location /api/    { proxy_pass http://backdrop_node; }      # always Node
+location /api/    { proxy_pass http://digital_shop_node; }      # always Node
 location /        { try_files $uri $uri/index.html @node; } # static first
-location @node    { proxy_pass http://backdrop_node; }      # SSR pages (/purchase)
+location @node    { proxy_pass http://digital_shop_node; }      # SSR pages (/purchase)
 ```
 
 New SSR pages need no nginx change: any path that is not a file on disk falls through to Node.
 
-The Pass relies on a session cookie, so production should use the same-origin setup.
+The subscription relies on a session cookie, so production should use the same-origin setup.
 
 **Separate API origin (one-time purchases only) (CDN for the client, API elsewhere).**
 

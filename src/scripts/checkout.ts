@@ -75,7 +75,7 @@ async function buy(button: HTMLButtonElement) {
       order_id: order.order_id,
       amount: order.amount,
       currency: order.currency,
-      name: 'Backdrop',
+      name: 'Digital Shop',
       description: order.product.title,
       theme: { color: '#fbbf24' },
 
@@ -119,7 +119,7 @@ async function buy(button: HTMLButtonElement) {
   }
 }
 
-// ---- Backdrop Pass (subscription) ------------------------------------------
+// ---- Digital Shop Subscription ------------------------------------------
 
 async function subscribe(button: HTMLButtonElement) {
   if (!window.Razorpay) {
@@ -136,7 +136,7 @@ async function subscribe(button: HTMLButtonElement) {
     const rzp = new window.Razorpay({
       key: sub.key_id,
       subscription_id: sub.subscription_id, // instead of order_id; amount comes from the plan
-      name: 'Backdrop',
+      name: 'Digital Shop',
       description: `${sub.plan.name} (${sub.plan.period})`,
       prefill: { email: sub.email },
       theme: { color: '#fbbf24' },

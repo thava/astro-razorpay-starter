@@ -93,12 +93,12 @@ export default defineConfig({
 
       // Webhook secret set in Dashboard -> Webhooks. Empty = /api/razorpay-webhook answers 503.
       RAZORPAY_WEBHOOK_SECRET: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
-      // Backdrop Pass plan (plan_xxx). Empty = created via API on first use and remembered in the DB.
+      // Subscription plan (plan_xxx). Empty = created via API on first use and remembered in the DB.
       RAZORPAY_PASS_PLAN_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
       // Wallpaper catalogue file: src/catalog/<CATALOG>.json (default | live-test | your own).
       // PUBLIC server var: inlined at build time, like the Pass price below.
       CATALOG: envField.string({ context: 'server', access: 'public', optional: true, default: 'default' }),
-      // Backdrop Pass price and billing cycle. PUBLIC server vars: inlined at build time, so the
+      // Subscription price and billing cycle. PUBLIC server vars: inlined at build time, so the
       // prerendered pages show the same price. Each combination gets its own Razorpay plan.
       // Test cheaply with PASS_AMOUNT_PAISE=100 (₹1, Razorpay's minimum).
       PASS_AMOUNT_PAISE: envField.number({ context: 'server', access: 'public', optional: true, default: 9900, int: true, gt: 99 }),
@@ -107,7 +107,7 @@ export default defineConfig({
       // Readable app/website name, stored as notes.app on every Razorpay object this app creates
       // (e.g. shop-web, blog-web), so apps sharing one Razorpay account stay apart in webhooks
       // and settlement reports. Letters, digits, . _ - (max 40).
-      APP_NAME: envField.string({ context: 'server', access: 'secret', optional: true, default: 'backdrop', max: 40 }),
+      APP_NAME: envField.string({ context: 'server', access: 'secret', optional: true, default: 'digital-shop', max: 40 }),
       // Tags every Razorpay object this deployment creates (notes.instance) so webhooks from other
       // copies of the app on the same Razorpay account are ignored. Empty = generated once per DB.
       APP_INSTANCE_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),

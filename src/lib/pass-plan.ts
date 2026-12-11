@@ -1,11 +1,11 @@
-// Backdrop Pass price and billing cycle: plain config, NO Razorpay client and no secrets.
+// Digital Shop Subscription price and billing cycle: plain config, NO Razorpay client and no secrets.
 // Prerendered pages (the gallery) import this file, so `astro build` works without API keys.
 // Server-side logic (plans, subscriptions) lives in pass.ts, which re-exports PASS.
 import { PASS_AMOUNT_PAISE, PASS_INTERVAL, PASS_PERIOD } from 'astro:env/server';
 
 export const PASS = {
-  name: 'Backdrop Pass',
-  description: 'Unlimited 4K wallpaper downloads',
+  name: 'Digital Shop Subscription',
+  description: 'Unlimited downloads of every digital asset',
   amountPaise: PASS_AMOUNT_PAISE, // min 100 (₹1)
   currency: 'INR',
   period: PASS_PERIOD, // daily | weekly | monthly | yearly

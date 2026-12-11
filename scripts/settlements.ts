@@ -19,7 +19,7 @@ import { parseArgs } from 'node:util';
 import Razorpay from 'razorpay';
 import { addDays, gstSummary, isoUtc, istDate, istDayStart, itemNet, rupees, toCsv } from './lib/report-math.ts';
 
-const SCHEMA = 'backdrop.settlement-report/v1';
+const SCHEMA = 'digital-shop.settlement-report/v1';
 
 const HELP = `Usage: pnpm settlements [options]
 
@@ -33,7 +33,7 @@ Options:
   --simulate            Test mode only: treat captured payments in the range as one synthetic
                         settlement (ids setl_SIM…, utr SIMULATED) to exercise ERP imports.
   --no-enrich           Don't call Razorpay to classify payments missing from the local DB.
-  --db <path>           SQLite file for enrichment. Default: $DATA_DIR/backdrop.db
+  --db <path>           SQLite file for enrichment. Default: $DATA_DIR/digital-shop.db (or a legacy backdrop.db)
   -h, --help            Show this help.
 
 Outputs (in --out):
@@ -203,18 +203,21 @@ interface Local {
   recorded_locally: boolean;
 }
 
-const dbPath = resolve(opt.db ?? join(process.env.DATA_DIR || './data', 'backdrop.db'));
+const dataDirPath = process.env.DATA_DIR || './data';
+const dbPath = resolve(
+  opt.db ?? (existsSync(join(dataDirPath, 'backdrop.db')) && !existsSync(join(dataDirPath, 'digital-shop.db')) ? join(dataDirPath, 'backdrop.db') : join(dataDirPath, 'digital-shop.db')),
+);
 const db = existsSync(dbPath) ? new DatabaseSync(dbPath, { readOnly: true }) : null;
 const hasTable = (t: string) => !!db?.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
 const qPurchase = hasTable('purchases') ? db!.prepare('SELECT * FROM purchases WHERE payment_id = ? OR order_id = ?') : null;
 const instanceId = process.env.APP_INSTANCE_ID ||
   ((hasTable('meta') ? db!.prepare("SELECT value FROM meta WHERE key = 'instance_id'").get() : undefined) as { value: string } | undefined)?.value || '';
-const appName = process.env.APP_NAME || 'backdrop';
+const appName = process.env.APP_NAME || 'digital-shop';
 // Same rules as src/lib/instance.ts ownershipOf()
 const ownerOf = (notes: unknown): Local['owner'] => {
   const n = (Array.isArray(notes) ? {} : (notes ?? {})) as Record<string, unknown>;
   if (n.instance || n.app) {
-    if (n.app !== appName) return n.instance || n.app !== 'backdrop' ? 'other_app' : 'legacy';
+    if (n.app !== appName) return n.instance || n.app !== 'backdrop' ? 'other_app' : 'legacy'; // 'backdrop': former name
     return n.instance === instanceId ? 'ours' : n.instance ? 'other_instance' : 'legacy';
   }
   return n.productId || n.userId ? 'legacy' : 'other_app';

@@ -1,4 +1,4 @@
-// Backdrop Pass: subscription that unlocks every wallpaper (default ₹99/month,
+// Digital Shop Subscription: unlocks every digital asset (default ₹99/month,
 // configurable with PASS_AMOUNT_PAISE / PASS_PERIOD / PASS_INTERVAL).
 //
 //   plan          one per price+cycle (env RAZORPAY_PASS_PLAN_ID, or via API on first use)
@@ -97,7 +97,7 @@ export class AlreadySubscribedError extends Error {}
 // Returns a subscription id to open checkout with.
 export async function createOrReuseSubscription(user: User): Promise<string> {
   const latest = getLatestSubscription(user.id);
-  if (isEntitled(latest)) throw new AlreadySubscribedError('You already have an active Backdrop Pass.');
+  if (isEntitled(latest)) throw new AlreadySubscribedError('You already have an active subscription.');
   const planId = await getPassPlanId();
   // Reopen an unpaid checkout only if it is for the CURRENT plan (the price may have changed).
   if (latest && REUSABLE_STATES.has(latest.status) && latest.plan_id === planId) return latest.id;

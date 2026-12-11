@@ -5,7 +5,7 @@ export const prerender = false; // runs on the Node server
 // GET /api/download/:id[?token=...]
 // Serves the full-resolution wallpaper when EITHER
 //   - token is a valid one-time-purchase token for this product, OR
-//   - the logged-in user has an active Backdrop Pass.
+//   - the logged-in user has an active subscription.
 import { findWallpaper } from '../../../lib/products';
 import { readDownloadToken } from '../../../lib/razorpay';
 import { getLatestSubscription, isEntitled } from '../../../lib/pass';

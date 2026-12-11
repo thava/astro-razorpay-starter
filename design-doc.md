@@ -1,11 +1,18 @@
-# Backdrop: design and implementation guide
+# Digital Shop: design and implementation guide
 
-Backdrop is a small wallpaper shop that demonstrates two Razorpay integrations in one Astro app:
+Digital Shop sells downloadable digital assets and demonstrates two Razorpay integrations in one
+Astro app. It starts with background images (the catalogue's `wallpapers` entries); other kinds of
+assets, such as desktop mockups, are planned and fit the same purchase and download flows.
 
 - **One-time purchase**: Razorpay Standard Checkout with an **order**. The proof of purchase is a
   signed download token. A purchase history is recorded by verify and by the `order.paid` webhook.
-- **Backdrop Pass**: Razorpay **Subscriptions**, ₹99/month for every wallpaper. This needs login,
-  a database, and webhooks.
+- **Digital Shop Subscription**: Razorpay **Subscriptions**, ₹99/month by default for every asset.
+  This needs login, a database, and webhooks.
+
+Naming: the user-facing names are "Digital Shop" and "Digital Shop Subscription". In code and
+environment variables the subscription is still called the *pass* (`src/lib/pass.ts`,
+`PASS_AMOUNT_PAISE`, …), and `backdrop` (the project's former name) is still recognised on
+Razorpay objects and in an existing `backdrop.db`, so earlier data keeps working.
 
 Each section first states the design, then shows the code that implements it, using short
 pseudo-code that mirrors the real files. File paths are relative to the repo root.
@@ -45,9 +52,9 @@ In production, nginx serves files from disk first and passes everything else to 
 
 ```nginx
 location /_astro/ { try_files $uri =404; }                    # hashed, immutable
-location /api/    { proxy_pass http://backdrop_node; }         # always Node
+location /api/    { proxy_pass http://digital_shop_node; }         # always Node
 location /        { try_files $uri $uri/index.html @node; }    # static first
-location @node    { proxy_pass http://backdrop_node; }         # /account, /purchase, ...
+location @node    { proxy_pass http://digital_shop_node; }         # /account, /purchase, ...
 ```
 
 ---
@@ -69,23 +76,23 @@ src/lib/mailer.ts                   magic-link delivery (console in the starter)
 src/lib/pass.ts                     plan, subscription lifecycle, entitlement
 src/lib/purchases.ts                one-time purchase history (verify + order.paid)
 src/lib/instance.ts                 instance id + ownership of Razorpay objects (notes.app / notes.instance)
-src/lib/downloads.ts                download log (purchase token or Pass, charged ₹0)
+src/lib/downloads.ts                download log (purchase token or subscription, charged ₹0)
 
-src/pages/index.astro               gallery + Pass banner (static)
+src/pages/index.astro               gallery + subscription banner (static)
 src/pages/login.astro               email form (static)
-src/pages/account.astro             Pass status, cancel, downloads (SSR)
+src/pages/account.astro             subscription status, cancel, downloads (SSR)
 src/pages/purchase.astro            one-time purchase receipt (SSR)
 src/pages/preview/[id].svg.ts       watermarked previews (prerendered)
 
 src/pages/api/create-order.ts       one-time: create order
 src/pages/api/verify-payment.ts     one-time: verify + issue download token
-src/pages/api/download/[id].ts      file download (token OR active Pass)
+src/pages/api/download/[id].ts      file download (token OR active subscription)
 src/pages/api/auth/request-link.ts  login: create + send magic link
 src/pages/api/auth/callback.ts      login: consume link, set cookie
 src/pages/api/auth/logout.ts        logout
-src/pages/api/subscription/create.ts   Pass: create/reuse subscription
-src/pages/api/subscription/verify.ts   Pass: verify first payment
-src/pages/api/subscription/cancel.ts   Pass: cancel at period end
+src/pages/api/subscription/create.ts   subscription: create/reuse subscription
+src/pages/api/subscription/verify.ts   subscription: verify first payment
+src/pages/api/subscription/cancel.ts   subscription: cancel at period end
 src/pages/api/razorpay-webhook.ts      webhooks: subscription.* + order.paid
 
 scripts/webhooks.ts                 pnpm webhooks: inspect (read-only) / --register
@@ -109,13 +116,13 @@ RAZORPAY_KEY_SECRET      required  server  signs/validates checkout signatures, 
 RAZORPAY_WEBHOOK_SECRET  optional  server  validates webhooks ('' -> webhook endpoint answers 503)
 RAZORPAY_WEBHOOK_URL     optional  script  target for pnpm webhooks (or --url); default SITE_URL
 CATALOG                  optional  server  src/catalog/<name>.json (default | live-test)      public: inlined at build
-APP_NAME                 optional  server  readable app/website name in notes.app, e.g. shop-web (default backdrop) (6.11)
+APP_NAME                 optional  server  readable app/website name in notes.app, e.g. shop-web (default digital-shop) (6.11)
 APP_INSTANCE_ID          optional  server  tag on Razorpay objects (notes.instance); '' = generated per DB (6.11)
 DEV_ALLOWED_HOSTS        optional  config  extra hostnames for pnpm dev (named tunnels), comma-separated
-PASS_AMOUNT_PAISE        optional  server  Pass price in paise (default 9900; min 100 = ₹1)   public: inlined at build
+PASS_AMOUNT_PAISE        optional  server  subscription price in paise (default 9900; min 100 = ₹1)   public: inlined at build
 PASS_PERIOD              optional  server  daily | weekly | monthly | yearly (default monthly)  public: inlined at build
 PASS_INTERVAL            optional  server  bill every N periods (default 1; daily needs >= 7)  public: inlined at build
-RAZORPAY_PASS_PLAN_ID    optional  server  pin the Pass plan ('' -> created on first use, stored in DB)
+RAZORPAY_PASS_PLAN_ID    optional  server  pin the subscription plan ('' -> created on first use, stored in DB)
 DATA_DIR                 optional  server  SQLite location (default ./data)
 SITE_URL                 optional  server  public origin for magic links + Secure cookie decision
 ALLOWED_ORIGINS          optional  server  CORS allowlist for /api/* (separate client origin)
@@ -140,7 +147,7 @@ src/lib/razorpay.ts        last line of defence when entry.mjs is started direct
 ```
 
 Why the webhook secret is required for `pnpm start` too: one-time purchases work without it (the
-browser's verify call unlocks the download), but Pass renewals, failures and cancellations, and
+browser's verify call unlocks the download), but subscription renewals, failures and cancellations, and
 purchases whose buyer closed the tab, arrive only by webhook. A production server without it
 silently loses those events.
 
@@ -163,7 +170,7 @@ pnpm build && pnpm check:env --online && pnpm start
 ```text
 secrets    the 3 Razorpay secrets present (same rule as pnpm start)          error
 mode       rzp_test_ / rzp_live_ prefix → TEST or LIVE shown prominently      error if neither
-live       LIVE keys + ₹ < 10 catalogue prices or a ₹ < 10 Pass               warning ("real money at test prices")
+live       LIVE keys + ₹ < 10 catalogue prices or a ₹ < 10 subscription               warning ("real money at test prices")
            LIVE without APP_INSTANCE_ID / SITE_URL; SITE_URL not https       warning / error
 values     CATALOG file exists and parses (prices ≥ ₹1), PASS_* ranges,       error
            daily plans need PASS_INTERVAL ≥ 7 (warning), APP_NAME format,
@@ -287,7 +294,7 @@ the purchase token is also logged in `downloads` (`via = 'purchase'`, see 5.13).
 
 ---
 
-## 5. Backdrop Pass (Subscriptions)
+## 5. Digital Shop Subscription (Razorpay Subscriptions)
 
 ### 5.1 What changes compared to one-time
 
@@ -332,7 +339,7 @@ handler(resp) ── {payment_id, subscription_id, signature} ─▶ POST /api/s
 ### 5.3 Plan: `getPassPlanId()` in `src/lib/pass.ts`
 
 ```ts
-PASS = { name: 'Backdrop Pass', currency: 'INR', totalCount: 12,
+PASS = { name: 'Digital Shop Subscription', currency: 'INR', totalCount: 12,
          amountPaise: PASS_AMOUNT_PAISE,           // env, default 9900; 100 = ₹1 for cheap testing
          period: PASS_PERIOD, interval: PASS_INTERVAL }   // env, default monthly / 1
 
@@ -492,7 +499,7 @@ These figures change. Check Razorpay's Subscriptions docs before relying on them
 history of what each subscriber paid needs one row per payment:
 
 ```text
-subscriptions          1 row per Pass, overwritten        "is this user paid up right now?"
+subscriptions          1 row per subscription, overwritten        "is this user paid up right now?"
 subscription_charges   1 row per successful payment       "what did this user pay, and when?"
 webhook_events         raw deliveries                      audit trail, not a query surface
 ```
@@ -529,7 +536,7 @@ period. The payload describes the subscription as it was for that charge.
 
 ### 5.13 Download tracking: `downloads` (`src/lib/downloads.ts`)
 
-A Pass holder downloads without any Razorpay call. Access is a local check (`isEntitled`). The
+A subscriber downloads without any Razorpay call. Access is a local check (`isEntitled`). The
 download is still worth recording, at a cost of zero:
 
 ```ts
@@ -539,7 +546,7 @@ viaPass     = isEntitled(getLatestSubscription(user.id))
 if (!viaPurchase && !viaPass) return 403
 recordDownload({
   productId, userId: user?.id ?? null,
-  via:  viaPurchase ? 'purchase' : 'pass',   // a valid purchase token wins over the Pass
+  via:  viaPurchase ? 'purchase' : 'pass',   // a valid purchase token wins over the subscription
   ref:  viaPurchase ? order_id : sub_id,     // what granted access
   listPrice: product.pricePaise,             // what it would have cost, at download time
 })                                           // charged = 0, always
@@ -549,12 +556,12 @@ recordDownload({
 row per download (not per product)   counts repeat downloads; the account page groups by product
 charged = 0                          a download never moves money; money lives in purchases /
                                      subscription_charges, so revenue is never counted twice
-list_price                           "value delivered by the Pass", popular wallpapers, and a basis
+list_price                           "value delivered by the subscription", popular wallpapers, and a basis
                                      for revenue sharing with artists (e.g. split each month's
                                      charges by list_price of downloads in that period)
 ```
 
-`/account` shows "Downloaded with your Pass": each wallpaper with count, last date, its single
+`/account` shows "Downloaded with your subscription": each wallpaper with count, last date, its single
 price struck through and ₹0, plus the total at single prices.
 
 ---
@@ -697,7 +704,7 @@ Rules that follow from it:
 
 ```text
 - never count revenue from both subscription.charged and payment.captured
-  (Pass revenue = subscription_charges; one-time revenue = purchases)
+  (Subscription revenue = subscription_charges; one-time revenue = purchases)
 - recognise your own orders by the notes you set (productId), not by "it is an order"
 - keep payment.captured disabled unless you need it; the inspector reports it when enabled
 ```
@@ -728,7 +735,7 @@ seen_verify=0, seen_webhook=1   buyer closed the tab before verify; still record
 
 `/api/create-order` adds `notes.userId` when the buyer is logged in, so `/account` can list
 "Your purchases" with fresh download links. Anonymous purchases keep `user_id = NULL`. Access
-control is unchanged: downloads still need a signed token or an active Pass. The table is a
+control is unchanged: downloads still need a signed token or an active subscription. The table is a
 record, not a gate.
 
 ### 6.7 Handler: `src/pages/api/razorpay-webhook.ts`
@@ -831,10 +838,10 @@ What it checks, in order:
                      - missing events from REQUIRED_EVENTS
                      - inactive webhook (Razorpay may disable after repeated failures)
                      - webhook without a secret
-                     - other Backdrop URLs (old tunnels) that should be removed
+                     - other Digital Shop URLs (old tunnels) that should be removed
                      - payment.captured enabled (renewals arrive twice, 6.5)
 3. probe           unsigned POST → expect 400 (endpoint live) or 503 (server has no secret)
-                   signed POST of a harmless 'backdrop.probe' event, without an event id
+                   signed POST of a harmless 'digital-shop.probe' event, without an event id
                    (nothing stored) → 200 means the server's secret equals this .env
 4. stored events   reads webhook_events from the local DB (read-only) and checks each body:
                      entity == "event", created_at, contains[] ↔ payload.<k>.entity,
@@ -870,7 +877,7 @@ pnpm webhooks --url https://<random>.trycloudflare.com     # stored events now g
 ```
 
 Each new tunnel gets a new hostname. Re-run with the new `--url --register`, then delete the old
-tunnel webhook in the Dashboard. The inspector flags it as "points at a Backdrop endpoint other
+tunnel webhook in the Dashboard. The inspector flags it as "points at a Digital Shop endpoint other
 than the target". The dev server only answers known hostnames (`server.allowedHosts`). Requests through any other
 host get **403 Blocked request**:
 
@@ -925,7 +932,7 @@ other instances    copies of THIS app: production, staging, a dev laptop, a team
 
 Each server has to decide "is this mine?" before acting. There are two levels.
 
-**Level 1, app: is it a Backdrop object at all?**
+**Level 1, app: is it a Digital Shop object at all?**
 
 ```text
 order.paid      order.notes.productId must be one of our wallpapers   → other apps' orders ignored
@@ -947,7 +954,7 @@ Every object this app creates is tagged in its Razorpay `notes`:
 ```ts
 // src/lib/instance.ts
 instanceNotes() = { app: APP_NAME, instance: getInstanceId() }
-// APP_NAME: readable app/website name (default "backdrop"), e.g. shop-web, blog-web.
+// APP_NAME: readable app/website name (default "digital-shop"), e.g. shop-web, blog-web.
 // Letters, digits, . _ - (max 40). Visible in Razorpay Dashboard notes, logs and reports.
 
 orders.create({ …, notes: { ...instanceNotes(), productId, userId } })              // create-order
@@ -970,7 +977,7 @@ ownershipOf(notes):
   notes.app == APP_NAME and notes.instance == ours   → 'ours'
   notes.app == APP_NAME, different instance          → 'other_instance'   (another copy of this app)
   notes.app is a different name                      → 'other_app'        (another app/website)
-  untagged, but productId/userId (or app 'backdrop'
+  untagged, but productId/userId (or app 'backdrop', the former name,
     without instance)                                → 'legacy'           (created before tags existed)
   nothing recognisable                               → 'other_app'
 // BOTH must match for 'ours': two apps that both set APP_INSTANCE_ID=prod stay apart
@@ -1074,7 +1081,7 @@ state changes    JSON POSTs (cancel, logout, subscribe). A cross-site form can't
                  application/json, and a cross-site fetch would need CORS + the cookie.
 Secure flag      set when SITE_URL (or the request) is https. Behind a TLS-terminating
                  proxy, set SITE_URL=https://… so the cookie is marked Secure.
-cross-origin     the Pass needs the site and the API on the same site (cookies).
+cross-origin     the subscription needs the site and the API on the same site (cookies).
                  PUBLIC_API_BASE_URL/ALLOWED_ORIGINS only suit the one-time purchase flow.
 ```
 
@@ -1092,14 +1099,14 @@ webhook_events (id PK = event id, event, received_at, body)   -- raw JSON as del
 purchases      (order_id PK, payment_id, product_id, user_id → users NULL, email,
                 amount, currency, paid_at, seen_verify, seen_webhook)       -- one-time money
 subscription_charges (payment_id PK, subscription_id, user_id, invoice_id, amount, currency,
-                period_start, period_end, charged_at, seen_verify, seen_webhook) -- Pass money
+                period_start, period_end, charged_at, seen_verify, seen_webhook) -- subscription money
 downloads      (id PK, product_id, user_id NULL, via 'purchase'|'pass', ref order_/sub_,
                 list_price, charged = 0, downloaded_at)                     -- usage, no money
 meta           (key PK, value)                 -- e.g. pass_plan_id
 ```
 
 ```ts
-getDb()   // lazily opens $DATA_DIR/backdrop.db, WAL mode, CREATE TABLE IF NOT EXISTS
+getDb()   // lazily opens $DATA_DIR/digital-shop.db (or a pre-rename backdrop.db), WAL mode, CREATE TABLE IF NOT EXISTS
 migrate() // forward-only: ALTER TABLE … ADD COLUMN for DBs made by older versions
           //   webhook_events.body, subscriptions.current_start
 ```
@@ -1127,7 +1134,7 @@ razorpay-webhook        no secret configured                      503
                         Razorpay 4xx while processing             200 { ignored } (permanent, no retry)
                         other processing failure                  500 (Razorpay retries)
                         duplicate event id                        200 { duplicate }
-download                bad token and no Pass                     403
+download                bad token and no subscription                     403
 auth/callback           used or expired link                      303 → /login?error=expired
 
 browser                 modal dismissed                           "not charged" banner
@@ -1191,12 +1198,12 @@ tests/api/             the BUILT server with fake keys, offline
                          LIVE-mode warnings
 tests/integration/     real Razorpay TEST mode
   razorpay.test.ts       check:env --online; create-order (tagged notes, catalogue price) → verify
-                         → download → order.paid merge; Pass create/reuse on a pinned CI plan →
+                         → download → order.paid merge; Subscription create/reuse on a pinned CI plan →
                          subscription/verify → subscription.charged sync + charge; foreign app's
                          subscription ignored; settlements --simulate files; webhooks inspector
 ```
 
-Integration hygiene: everything is tagged `notes.app = backdrop-ci` with a per-run instance, so
+Integration hygiene: everything is tagged `notes.app = digital-shop-ci` with a per-run instance, so
 other servers on the same test account ignore it; one plan (`notes.purpose = integration-tests`)
 is reused across runs; created subscriptions are cancelled afterwards.
 
@@ -1278,7 +1285,7 @@ yearly pass              second PASS config + plan; pick the plan in subscriptio
 upgrade/downgrade        subscriptions.update(id, { plan_id, schedule_change_at: 'cycle_end' })
 refund history           handle refund.processed → purchases.refunded_at
 reconcile                nightly: rows with seen_verify=1 but seen_webhook=0 → razorpay.orders.fetch;
-                         Pass: razorpay.invoices.all({ subscription_id }) vs subscription_charges
+                         subscription: razorpay.invoices.all({ subscription_id }) vs subscription_charges
 artist revenue share     split subscription_charges per period by downloads.list_price
 refunds                  razorpay.payments.refund(payment_id, { amount })
 Postgres                 swap db.ts; keep the same function signatures in auth.ts / pass.ts
@@ -1353,7 +1360,7 @@ exit code        0 (warnings are listed in summary.json, not fatal)
 
 ### 13.4 Output files
 
-All files share a schema id (`backdrop.settlement-report/v1`) and use **fixed column orders**, so
+All files share a schema id (`digital-shop.settlement-report/v1`) and use **fixed column orders**, so
 ERP import mappings don't break, even for empty reports. Money appears twice: `*_paise` (integer,
 exact) and `*_inr` (decimal string, e.g. `292.03`). Timestamps are ISO-8601 UTC, plus a
 `*_date_ist` day for matching bank statements.
@@ -1519,7 +1526,7 @@ afterwards), and Razorpay's fee plus GST is charged even on ₹1.
 # .env (live)
 RAZORPAY_KEY_ID=rzp_live_…            RAZORPAY_KEY_SECRET=…
 CATALOG=live-test                     # ₹1 / ₹2 / ₹3 / ₹1.50 wallpapers
-PASS_AMOUNT_PAISE=100                 # ₹1 Pass
+PASS_AMOUNT_PAISE=100                 # ₹1 subscription
 APP_NAME=<your-app>-web               APP_INSTANCE_ID=prod   # or a separate live-test id
 SITE_URL=https://<host>               RAZORPAY_WEBHOOK_URL=https://<host>
 RAZORPAY_WEBHOOK_SECRET=<new, live-only secret>
@@ -1533,10 +1540,10 @@ checklist
 [ ] website/domain approved for live payments in Razorpay
 [ ] live webhook registered: pnpm webhooks (read-only) → pnpm webhooks --register --yes-live
     (test and live webhooks, secrets and events are separate)
-[ ] Subscriptions enabled for the live account if you test the Pass; real cards must support e-mandates
+[ ] Subscriptions enabled for the live account if you test the subscription; real cards must support e-mandates
 [ ] RAZORPAY_PASS_PLAN_ID: let the app create the live ₹1 plan, then pin it (logged id)
 [ ] restart / rebuild after changing CATALOG or PASS_* (inlined at build)
-[ ] after testing: refund payments in the Dashboard, cancel the Pass, switch CATALOG back to default
+[ ] after testing: refund payments in the Dashboard, cancel the subscription, switch CATALOG back to default
 [ ] next day: pnpm settlements --from <day> --to <day> → first real settlement; expect balanced=true
     and real GST in tax_paise (13.7, 13.8)
 ```

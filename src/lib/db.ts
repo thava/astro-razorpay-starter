@@ -1,10 +1,11 @@
 // SQLite via Node's built-in `node:sqlite` (no extra dependency).
-// One file: $DATA_DIR/backdrop.db. Schema is created on first open.
+// One file: $DATA_DIR/digital-shop.db (an existing backdrop.db, the app's former name, keeps
+// being used). Schema is created on first open.
 //
 // Access control for one-time purchases stays stateless (signed download tokens).
 // The purchases table is a HISTORY (who bought what), filled by
 // /api/verify-payment and by the order.paid webhook, whichever comes first.
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DATA_DIR } from 'astro:env/server';
@@ -91,11 +92,18 @@ const SCHEMA = `
 
 let db: DatabaseSync | undefined;
 
+/** $DATA_DIR/digital-shop.db, or a pre-rename backdrop.db if that is what exists. */
+export function dbFile(dir: string): string {
+  const legacy = join(dir, 'backdrop.db');
+  const current = join(dir, 'digital-shop.db');
+  return existsSync(legacy) && !existsSync(current) ? legacy : current;
+}
+
 export function getDb(): DatabaseSync {
   if (!db) {
     const dir = resolve(DATA_DIR);
     mkdirSync(dir, { recursive: true });
-    db = new DatabaseSync(join(dir, 'backdrop.db'));
+    db = new DatabaseSync(dbFile(dir));
     db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     db.exec(SCHEMA);
     migrate(db);

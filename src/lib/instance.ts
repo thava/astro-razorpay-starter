@@ -5,7 +5,7 @@
 //   every order / subscription / plan we create carries   notes.app = APP_NAME, notes.instance = <id>
 //   webhooks / verify only act on objects where BOTH match this deployment
 //
-// APP_NAME: readable name of the app/website (default "backdrop"), shown in Razorpay Dashboard notes,
+// APP_NAME: readable name of the app/website (default "digital-shop"), shown in Razorpay Dashboard notes,
 // webhook logs and settlement reports, so one bank deposit can be split per app.
 // Instance id: APP_INSTANCE_ID if set, otherwise generated once and stored in the DB (meta table),
 // so each database is automatically its own instance. Servers sharing one DB share the id.
@@ -50,6 +50,7 @@ export type Ownership = 'ours' | 'other_instance' | 'other_app' | 'legacy';
 export function ownershipOf(notes: Record<string, unknown> | unknown[] | null | undefined): Ownership {
   const n = (Array.isArray(notes) ? {} : (notes ?? {})) as Record<string, unknown>; // Razorpay sends [] for "no notes"
   if (n.instance || n.app) {
+    // 'backdrop' = the app's former name, used on objects created before instance tags existed
     if (n.app !== APP_NAME) return n.instance || n.app !== 'backdrop' ? 'other_app' : 'legacy';
     return n.instance === getInstanceId() ? 'ours' : n.instance ? 'other_instance' : 'legacy';
   }

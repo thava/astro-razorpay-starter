@@ -47,7 +47,7 @@ export interface TestServer {
 export async function startServer(env: Record<string, string>): Promise<TestServer> {
   requireBuild();
   const port = await freePort();
-  const dataDir = mkdtempSync(join(tmpdir(), 'backdrop-test-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'digital-shop-test-'));
   const child: ChildProcess = spawn(process.execPath, ['scripts/start.mjs'], {
     cwd: ROOT,
     env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', HOST: '127.0.0.1', PORT: String(port), DATA_DIR: dataDir, ...env },
@@ -71,7 +71,7 @@ export async function startServer(env: Record<string, string>): Promise<TestServ
     url,
     dataDir,
     logs: () => logs,
-    db: () => (handle ??= new DatabaseSync(join(dataDir, 'backdrop.db'), { readOnly: true })),
+    db: () => (handle ??= new DatabaseSync(join(dataDir, 'digital-shop.db'), { readOnly: true })),
     stop: async () => {
       handle?.close();
       child.kill();

@@ -2,7 +2,7 @@
 //
 //   keys: RAZORPAY_TEST_KEY_ID / RAZORPAY_TEST_KEY_SECRET (CI secrets), else the project .env
 //         keys IF they are test keys. Skipped when none are available; refuses live keys.
-//   everything created is tagged notes.app = "backdrop-ci" + a per-run instance id, so other
+//   everything created is tagged notes.app = "digital-shop-ci" + a per-run instance id, so other
 //   servers sharing the test account (your dev server) ignore it; one CI plan is reused across
 //   runs, and test subscriptions are cancelled afterwards.
 import { existsSync, readFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ const KEY_ID = process.env.RAZORPAY_TEST_KEY_ID || (fileEnv.RAZORPAY_KEY_ID?.sta
 const KEY_SECRET = process.env.RAZORPAY_TEST_KEY_SECRET || (KEY_ID === fileEnv.RAZORPAY_KEY_ID ? fileEnv.RAZORPAY_KEY_SECRET : '') || '';
 if (KEY_ID && !KEY_ID.startsWith('rzp_test_')) throw new Error('integration tests refuse non-test keys');
 
-const APP = 'backdrop-ci';
+const APP = 'digital-shop-ci';
 const INSTANCE = `ci-${Date.now().toString(36)}`;
 const WEBHOOK_SECRET = `whsec_${INSTANCE}`;
 
@@ -36,7 +36,7 @@ describe.skipIf(!KEY_ID || !KEY_SECRET)('Razorpay test mode (integration)', () =
     if (!planId) {
       const plan = await rzp.plans.create({
         period: 'monthly', interval: 1,
-        item: { name: 'Backdrop CI plan', amount: 100, currency: 'INR' },
+        item: { name: 'Digital Shop CI plan', amount: 100, currency: 'INR' },
         notes: { app: APP, purpose: 'integration-tests' },
       });
       planId = plan.id;
@@ -97,7 +97,7 @@ describe.skipIf(!KEY_ID || !KEY_SECRET)('Razorpay test mode (integration)', () =
     });
   });
 
-  describe('Backdrop Pass', () => {
+  describe('Digital Shop Subscription', () => {
     let subId = '';
     it('creates a tagged subscription on the pinned plan, and reuses it while unpaid', async () => {
       const res = await postJson(`${s.url}/api/subscription/create`, {}, cookie);

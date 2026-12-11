@@ -16,7 +16,7 @@ describe('ownershipOf', () => {
   });
   it('untagged objects with our fields → legacy; anything else → other_app', () => {
     expect(ownershipOf({ productId: 'neon-grid', userId: '1' })).toBe('legacy');
-    expect(ownershipOf({ app: 'backdrop' })).toBe('legacy'); // pre-instance Backdrop tag
+    expect(ownershipOf({ app: 'backdrop' })).toBe('legacy'); // former app name, before instance tags
     expect(ownershipOf({ foo: 'bar' })).toBe('other_app');
     expect(ownershipOf([])).toBe('other_app'); // Razorpay sends [] for "no notes"
     expect(ownershipOf(null)).toBe('other_app');

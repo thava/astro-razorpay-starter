@@ -93,7 +93,7 @@ add('info', 'build', 'CATALOG and PASS_* are inlined at build time: rebuild afte
 if (!existsSync(join(root, 'dist', 'server', 'entry.mjs'))) add('warn', 'build', 'dist/server/entry.mjs not found: run pnpm build before pnpm start');
 
 // ---- Identity ------------------------------------------------------------------------
-const appName = env.APP_NAME || 'backdrop';
+const appName = env.APP_NAME || 'digital-shop';
 if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(appName)) add('error', 'identity', `APP_NAME "${appName}" invalid: letters, digits, . _ - (max 40)`);
 else add('ok', 'identity', `APP_NAME=${appName}${env.APP_INSTANCE_ID ? `, APP_INSTANCE_ID=${env.APP_INSTANCE_ID}` : ' (instance id generated per DB)'}`);
 if (live && !env.APP_INSTANCE_ID) add('warn', 'identity', 'LIVE keys without APP_INSTANCE_ID: set e.g. APP_INSTANCE_ID=prod (stable across DB restores)');

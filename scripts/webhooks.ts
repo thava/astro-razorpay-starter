@@ -59,7 +59,7 @@ Options:
   --alert-email <addr> Alert email to set when registering.
   --yes-live           Required together with --register when using rzp_live_ keys.
   --no-probe           Skip the HTTP probe of the webhook URL.
-  --db <path>          SQLite file for the stored-event shape check. Default: $DATA_DIR/backdrop.db
+  --db <path>          SQLite file for the stored-event shape check. Default: $DATA_DIR/digital-shop.db (or a legacy backdrop.db)
   --limit <n>          How many stored events to check (default 50).
   -h, --help           Show this help.
 
@@ -206,7 +206,7 @@ for (const h of hooks) {
   if (!h.url.startsWith('https://')) warn('Not https');
   if (!new URL(h.url).pathname.endsWith(WEBHOOK_PATH)) info(`Path is not ${WEBHOOK_PATH}: probably another app`);
   else if (!isTarget && target) {
-    warn('Points at a Backdrop endpoint other than the target (an old tunnel URL?). Remove it in the Dashboard if stale.');
+    warn("Points at this app's webhook path on another host (an old tunnel URL?). Remove it in the Dashboard if stale.");
   }
 
   const missing = REQUIRED_EVENTS.filter((e) => !events.includes(e));
@@ -248,7 +248,7 @@ else {
   // b) signed POST with a harmless event: 200 means the server's secret equals the local one.
   //    No X-Razorpay-Event-Id header, so nothing is stored.
   if (webhookSecret) {
-    const body = JSON.stringify({ entity: 'event', event: 'backdrop.probe', contains: [], payload: {}, created_at: Math.floor(Date.now() / 1000) });
+    const body = JSON.stringify({ entity: 'event', event: 'digital-shop.probe', contains: [], payload: {}, created_at: Math.floor(Date.now() / 1000) });
     const sig = createHmac('sha256', webhookSecret).update(body).digest('hex');
     try {
       const r = await fetch(target, {
@@ -271,14 +271,17 @@ else {
 
 section('4. Events received by this app (local DB, read-only)');
 
-const dbPath = resolve(opt.db ?? join(process.env.DATA_DIR || './data', 'backdrop.db'));
+const dataDirPath = process.env.DATA_DIR || './data';
+const dbPath = resolve(
+  opt.db ?? (existsSync(join(dataDirPath, 'backdrop.db')) && !existsSync(join(dataDirPath, 'digital-shop.db')) ? join(dataDirPath, 'backdrop.db') : join(dataDirPath, 'digital-shop.db')),
+);
 if (!existsSync(dbPath)) info(`No database at ${dbPath} yet`);
 else {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   const hasBody = (db.prepare('PRAGMA table_info(webhook_events)').all() as { name: string }[]).some((c) => c.name === 'body');
   const instanceRow = db.prepare("SELECT value FROM meta WHERE key = 'instance_id'").get() as { value: string } | undefined;
   const instanceId = process.env.APP_INSTANCE_ID || instanceRow?.value || '';
-  const appName = process.env.APP_NAME || 'backdrop';
+  const appName = process.env.APP_NAME || 'digital-shop';
   info(`This app: ${appName} · instance: ${instanceId || '(generated on first order/subscription)'}  (notes.app / notes.instance)`);
   if (!hasBody) info('webhook_events has no body column yet (start the app once to migrate)');
   else {
