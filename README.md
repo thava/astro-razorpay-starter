@@ -150,3 +150,7 @@ ALLOWED_ORIGINS=https://shop.example.com pnpm start         # on the API host: e
 ```
 
 The Node server also serves `dist/client` itself, so `pnpm start` alone is a complete site for quick deploys.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
