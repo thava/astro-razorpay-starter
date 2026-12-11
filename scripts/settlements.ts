@@ -197,6 +197,7 @@ console.log(`· ${items.length} settlement line item(s) in ${new Set(items.map((
 
 interface Local {
   kind: 'one_time' | 'subscription' | 'unknown';
+  owner: 'ours' | 'other_instance' | 'other_app' | 'legacy' | ''; // from notes.instance (see lib/instance.ts)
   product_id: string;
   subscription_id: string;
   invoice_id: string;
@@ -209,6 +210,13 @@ const dbPath = resolve(opt.db ?? join(process.env.DATA_DIR || './data', 'backdro
 const db = existsSync(dbPath) ? new DatabaseSync(dbPath, { readOnly: true }) : null;
 const hasTable = (t: string) => !!db?.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
 const qPurchase = hasTable('purchases') ? db!.prepare('SELECT * FROM purchases WHERE payment_id = ? OR order_id = ?') : null;
+const instanceId = process.env.APP_INSTANCE_ID ||
+  ((hasTable('meta') ? db!.prepare("SELECT value FROM meta WHERE key = 'instance_id'").get() : undefined) as { value: string } | undefined)?.value || '';
+const ownerOf = (notes: unknown): Local['owner'] => {
+  const n = (Array.isArray(notes) ? {} : (notes ?? {})) as Record<string, unknown>;
+  if (n.instance) return n.instance === instanceId ? 'ours' : n.app === 'backdrop' ? 'other_instance' : 'other_app';
+  return n.app === 'backdrop' || n.productId || n.userId ? 'legacy' : 'other_app';
+};
 const qCharge = hasTable('subscription_charges') ? db!.prepare('SELECT * FROM subscription_charges WHERE payment_id = ?') : null;
 if (!db) warn(`No local database at ${dbPath}: rows are not linked to purchases/charges`);
 
@@ -218,31 +226,35 @@ const enrichCache = new Map<string, Local>();
 async function enrich(paymentId: string, orderId: string | null): Promise<Local> {
   const cached = enrichCache.get(paymentId);
   if (cached) return cached;
-  const empty: Local = { kind: 'unknown', product_id: '', subscription_id: '', invoice_id: '', user_id: '', email: '', recorded_locally: false };
+  const empty: Local = { kind: 'unknown', owner: '', product_id: '', subscription_id: '', invoice_id: '', user_id: '', email: '', recorded_locally: false };
   let result = empty;
 
   const pu = qPurchase?.get(paymentId, orderId ?? '') as Record<string, any> | undefined;
   const ch = qCharge?.get(paymentId) as Record<string, any> | undefined;
   if (pu) {
-    result = { ...empty, kind: 'one_time', product_id: pu.product_id, user_id: pu.user_id ?? '', email: pu.email ?? '', recorded_locally: true };
+    result = { ...empty, kind: 'one_time', owner: 'ours', product_id: pu.product_id, user_id: pu.user_id ?? '', email: pu.email ?? '', recorded_locally: true };
   } else if (ch) {
-    result = { ...empty, kind: 'subscription', subscription_id: ch.subscription_id, invoice_id: ch.invoice_id ?? '', user_id: ch.user_id ?? '', recorded_locally: true };
+    result = { ...empty, kind: 'subscription', owner: 'ours', subscription_id: ch.subscription_id, invoice_id: ch.invoice_id ?? '', user_id: ch.user_id ?? '', recorded_locally: true };
   } else if (!opt['no-enrich']) {
     // Not in the local DB: ask Razorpay what it was (and flag it: a webhook/verify was missed).
     try {
       const p = paymentById.get(paymentId) ?? ((await rzp.payments.fetch(paymentId)) as unknown as Payment);
       if (p.invoice_id) {
         const inv = (await rzp.invoices.fetch(p.invoice_id)) as unknown as { subscription_id?: string };
-        result = { ...empty, kind: 'subscription', invoice_id: p.invoice_id, subscription_id: inv.subscription_id ?? '', email: p.email ?? '' };
+        const sub = inv.subscription_id ? ((await rzp.subscriptions.fetch(inv.subscription_id)) as unknown as { notes?: unknown }) : null;
+        result = { ...empty, kind: 'subscription', owner: ownerOf(sub?.notes), invoice_id: p.invoice_id, subscription_id: inv.subscription_id ?? '', email: p.email ?? '' };
       } else if (p.order_id) {
         const o = (await rzp.orders.fetch(p.order_id)) as unknown as { notes?: Record<string, string> };
-        if (o.notes?.productId) result = { ...empty, kind: 'one_time', product_id: o.notes.productId, user_id: o.notes.userId ?? '', email: p.email ?? '' };
+        const owner = ownerOf(o.notes);
+        if (o.notes?.productId) result = { ...empty, kind: 'one_time', owner, product_id: o.notes.productId, user_id: o.notes.userId ?? '', email: p.email ?? '' };
+        else result = { ...empty, owner };
       }
     } catch (err) {
       warn(`${paymentId}: could not classify (${(err as { error?: { description?: string } }).error?.description ?? err})`);
     }
   }
-  if (!result.recorded_locally && result.kind !== 'unknown') {
+  // Only OUR (or legacy) payments missing locally are a problem; other deployments' are expected.
+  if (!result.recorded_locally && result.kind !== 'unknown' && (result.owner === 'ours' || result.owner === 'legacy')) {
     warn(`${paymentId}: ${result.kind} payment not recorded locally (missed verify + webhook?)`);
   }
   enrichCache.set(paymentId, result);
@@ -282,6 +294,7 @@ for (const i of items) {
     net_inr: rupees(net),
     stage: 'settled',
     kind: local.kind,
+    owner: local.owner,
     product_id: local.product_id,
     subscription_id: local.subscription_id,
     invoice_id: local.invoice_id,
@@ -342,6 +355,7 @@ for (const p of payments.filter((p) => p.status === 'captured' && !settledPaymen
     expected_net_inr: rupees(p.amount - fee),
     stage: 'captured',
     kind: local.kind,
+    owner: local.owner,
     product_id: local.product_id,
     subscription_id: local.subscription_id,
     invoice_id: local.invoice_id,
@@ -417,7 +431,9 @@ const summary = {
     gst_by_month: gstRows.map((g) => ({ month_ist: g.month_ist, total_tax_inr: g.total_tax_inr, base_fee_inr: g.base_fee_inr, partial_month: g.partial_month })),
     in_transit_payments: inTransitRows.length,
     in_transit_expected_net_paise: sum(inTransitRows, 'expected_net_paise'),
-    not_recorded_locally: [...itemRows, ...inTransitRows].filter((r) => !r.recorded_locally && r.kind !== 'unknown').length,
+    not_recorded_locally: [...itemRows, ...inTransitRows].filter((r) => !r.recorded_locally && r.kind !== 'unknown' && ['ours', 'legacy'].includes(r.owner)).length,
+    other_instance_or_app: [...itemRows, ...inTransitRows].filter((r) => r.owner === 'other_instance' || r.owner === 'other_app').length,
+    instance_id: instanceId,
   },
   settlements: settlementRows.map((s) => ({ settlement_id: s.settlement_id, utr: s.utr, amount_inr: s.amount_inr, balanced: s.balanced })),
   warnings,
@@ -442,10 +458,10 @@ const COLS = {
   settlements: ['settlement_id', 'utr', 'status', 'created_at', 'settled_date_ist', 'item_count', 'payments_count', 'refunds_count',
     'gross_credit_paise', 'debit_paise', 'fee_paise', 'tax_paise', 'base_fee_paise', 'amount_paise', 'amount_inr', 'items_net_paise', 'balanced', 'simulated'],
   items: ['settlement_id', 'settlement_utr', 'settled_at', 'settled_date_ist', 'type', 'entity_id', 'payment_id', 'order_id', 'order_receipt',
-    'method', 'captured_at', 'currency', 'credit_paise', 'debit_paise', 'fee_paise', 'tax_paise', 'base_fee_paise', 'net_paise', 'net_inr', 'stage', 'kind',
+    'method', 'captured_at', 'currency', 'credit_paise', 'debit_paise', 'fee_paise', 'tax_paise', 'base_fee_paise', 'net_paise', 'net_inr', 'stage', 'kind', 'owner',
     'product_id', 'subscription_id', 'invoice_id', 'user_id', 'email', 'recorded_locally', 'simulated'],
   inTransit: ['payment_id', 'order_id', 'captured_at', 'captured_date_ist', 'method', 'currency', 'amount_paise', 'fee_paise', 'tax_paise', 'base_fee_paise',
-    'expected_net_paise', 'expected_net_inr', 'stage', 'kind', 'product_id', 'subscription_id', 'invoice_id', 'user_id', 'email', 'recorded_locally'],
+    'expected_net_paise', 'expected_net_inr', 'stage', 'kind', 'owner', 'product_id', 'subscription_id', 'invoice_id', 'user_id', 'email', 'recorded_locally'],
   gst: ['month_ist', 'partial_month', 'payments', 'gross_paise', 'payment_fee_paise', 'payment_tax_paise', 'other_items',
     'other_fee_paise', 'other_tax_paise', 'total_fee_paise', 'total_tax_paise', 'base_fee_paise', 'total_tax_inr', 'base_fee_inr', 'simulated'],
 };

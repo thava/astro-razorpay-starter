@@ -8,6 +8,7 @@ import { PASS_AMOUNT_PAISE, PASS_INTERVAL, PASS_PERIOD, RAZORPAY_PASS_PLAN_ID } 
 import { getDb, getMeta, now, setMeta } from './db';
 import { razorpay } from './razorpay';
 import type { User } from './auth';
+import { instanceNotes, ownershipOf } from './instance';
 import type { Subscriptions } from 'razorpay/dist/types/subscriptions';
 
 export const PASS = {
@@ -84,7 +85,7 @@ export function getPassPlanId(): Promise<string> {
       period: PASS.period,
       interval: PASS.interval,
       item: { name: PASS.name, amount: PASS.amountPaise, currency: PASS.currency, description: PASS.description },
-      notes: { app: 'backdrop' },
+      notes: instanceNotes(),
     });
     setMeta(metaKey, plan.id);
     console.info(`[pass] created plan ${plan.id}. Set RAZORPAY_PASS_PLAN_ID=${plan.id} to pin it.`);
@@ -112,7 +113,8 @@ export async function createOrReuseSubscription(user: User): Promise<string> {
     plan_id: planId,
     total_count: PASS.totalCount,
     customer_notify: 1, // Razorpay emails/SMSes the customer about charges
-    notes: { userId: String(user.id), email: user.email }, // lets webhooks map sub -> user
+    // instance tag + userId: webhooks map sub -> user only for subscriptions of THIS instance
+    notes: { ...instanceNotes(), userId: String(user.id), email: user.email },
   });
   upsertFromRazorpay(sub, user.id);
   return sub.id;
@@ -137,7 +139,15 @@ function upsertFromRazorpay(sub: RazorpaySub, userId: number): void {
 // applying the webhook payload) makes out-of-order/duplicate events harmless.
 export async function syncSubscription(subscriptionId: string): Promise<SubscriptionRow | null> {
   const sub = await razorpay.subscriptions.fetch(subscriptionId);
-  const userId = getSubscription(sub.id)?.user_id ?? Number(sub.notes?.userId);
+  // Ours if we already have the row (created here), or if it carries OUR instance tag.
+  // notes.userId alone is NOT trusted: another deployment's user 1 is not our user 1.
+  const known = getSubscription(sub.id);
+  const owner = ownershipOf(sub.notes as Record<string, unknown>);
+  if (!known && owner !== 'ours') {
+    console.info(`[pass] ${sub.id}: ${owner} subscription, ignored`);
+    return null;
+  }
+  const userId = known?.user_id ?? Number(sub.notes?.userId);
   if (!Number.isInteger(userId) || userId <= 0) {
     console.warn(`[pass] ${sub.id} has no known user; ignoring`);
     return null;

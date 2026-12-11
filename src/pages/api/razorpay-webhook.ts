@@ -5,7 +5,8 @@
 //   3. route by event:
 //        subscription.*  -> syncSubscription(id): re-fetch from Razorpay and mirror it
 //        subscription.charged -> also recordCharge(...) (billing history, one row per payment)
-//        order.paid      -> recordPurchase(...) for OUR one-time orders (notes.productId)
+//        order.paid      -> recordPurchase(...) for OUR one-time orders (notes.instance + productId)
+//   Objects created by other deployments/apps on the same Razorpay account are ignored (lib/instance.ts).
 //        anything else   -> stored in webhook_events, acknowledged
 //   4. answer 2xx quickly once the signature is valid
 import type { APIRoute } from 'astro';
@@ -14,6 +15,7 @@ import { getDb, now } from '../../lib/db';
 import { recordCharge, syncSubscription } from '../../lib/pass';
 import { findWallpaper } from '../../lib/products';
 import { recordPurchase } from '../../lib/purchases';
+import { ownershipOf } from '../../lib/instance';
 import { isValidWebhookSignature, json } from '../../lib/razorpay';
 
 export const prerender = false;
@@ -94,10 +96,13 @@ function handleOrderPaid(evt: WebhookEvent): void {
   // they can raise order.paid too. Those belong to the Pass, not to purchases.
   if (payment?.invoice_id) return;
 
-  // Only orders created by /api/create-order carry notes.productId.
+  // Ours = created by THIS instance (notes.instance), or a legacy untagged order that verify
+  // already recorded here. Other apps' and other deployments' orders are ignored.
+  const owner = ownershipOf(order.notes);
+  const legacyKnown = owner === 'legacy' && !!getDb().prepare('SELECT 1 FROM purchases WHERE order_id = ?').get(order.id);
   const product = findWallpaper(order.notes?.productId);
-  if (!product) {
-    console.info(`[webhook] order.paid ${order.id}: not a Backdrop one-time order, ignored`);
+  if ((owner !== 'ours' && !legacyKnown) || !product) {
+    console.info(`[webhook] order.paid ${order.id}: ${product ? owner : 'not a Backdrop one-time order'}, ignored`);
     return;
   }
 

@@ -62,6 +62,9 @@ export default defineConfig({
       PASS_AMOUNT_PAISE: envField.number({ context: 'server', access: 'public', optional: true, default: 9900, int: true, gt: 99 }),
       PASS_PERIOD: envField.enum({ context: 'server', access: 'public', optional: true, default: 'monthly', values: ['daily', 'weekly', 'monthly', 'yearly'] }),
       PASS_INTERVAL: envField.number({ context: 'server', access: 'public', optional: true, default: 1, int: true, gt: 0 }),
+      // Tags every Razorpay object this deployment creates (notes.instance) so webhooks from other
+      // copies of the app on the same Razorpay account are ignored. Empty = generated once per DB.
+      APP_INSTANCE_ID: envField.string({ context: 'server', access: 'secret', optional: true, default: '' }),
       // SQLite file location (users, sessions, subscriptions).
       DATA_DIR: envField.string({ context: 'server', access: 'secret', optional: true, default: './data' }),
       // Public origin used in magic-link emails, e.g. https://shop.example.com. Empty = request origin.

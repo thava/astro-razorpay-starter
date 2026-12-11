@@ -67,6 +67,7 @@ src/lib/auth.ts                     magic-link login, sessions, cookie
 src/lib/mailer.ts                   magic-link delivery (console in the starter)
 src/lib/pass.ts                     plan, subscription lifecycle, entitlement
 src/lib/purchases.ts                one-time purchase history (verify + order.paid)
+src/lib/instance.ts                 instance id + ownership of Razorpay objects (notes.app / notes.instance)
 src/lib/downloads.ts                download log (purchase token or Pass, charged ₹0)
 
 src/pages/index.astro               gallery + Pass banner (static)
@@ -106,6 +107,7 @@ RAZORPAY_KEY_ID          required  server  public key, sent to the browser with 
 RAZORPAY_KEY_SECRET      required  server  signs/validates checkout signatures, calls the API
 RAZORPAY_WEBHOOK_SECRET  optional  server  validates webhooks ('' -> webhook endpoint answers 503)
 RAZORPAY_WEBHOOK_URL     optional  script  target for pnpm webhooks (or --url); default SITE_URL
+APP_INSTANCE_ID          optional  server  tag on Razorpay objects (notes.instance); '' = generated per DB (6.11)
 DEV_ALLOWED_HOSTS        optional  config  extra hostnames for pnpm dev (named tunnels), comma-separated
 PASS_AMOUNT_PAISE        optional  server  Pass price in paise (default 9900; min 100 = ₹1)   public: inlined at build
 PASS_PERIOD              optional  server  daily | weekly | monthly | yearly (default monthly)  public: inlined at build
@@ -585,6 +587,7 @@ if (event == 'subscription.charged')   recordCharge(payment)         // billing 
 if (event == 'order.paid') {
   if (payment.invoice_id)               return                       // a renewal, not a one-time purchase
   if (!findWallpaper(order.notes.productId)) return                  // an order this app did not create
+  if (ownershipOf(order.notes) != 'ours') return                       // another instance's order (6.11)
   recordPurchase(...)
 }
 // payment.captured is never acted on, so the duplicate is harmless
@@ -808,6 +811,106 @@ CORS      none needed: everything is same-origin through the tunnel.
 The payload examples and event names in this section come from Razorpay's documentation and SDK
 types. Once a webhook is registered, run `pnpm webhooks` after a few real deliveries. The
 stored-event shape check confirms them against what Razorpay actually sent.
+
+### 6.11 Which Razorpay objects are ours: app and instance tags
+
+A Razorpay account sends **every** webhook to **every** registered endpoint for its events. When
+one account is shared, each server receives events for objects it never created:
+
+```text
+other apps         another product of yours using the same Razorpay account
+other instances    copies of THIS app: production, staging, a dev laptop, a teammate's checkout,
+                   throwaway test databases
+```
+
+Each server has to decide "is this mine?" before acting. There are two levels.
+
+**Level 1, app: is it a Backdrop object at all?**
+
+```text
+order.paid      order.notes.productId must be one of our wallpapers   → other apps' orders ignored
+                payment.invoice_id set → a subscription renewal         → never a purchase
+subscription.*  (before instance tags) a local row, or notes.userId     ← not enough: see below
+```
+
+This is enough for other apps whose notes look different. It isn't enough between instances of
+the **same** app: every instance writes `productId` and `userId` notes. User ids are local
+auto-increment numbers, so "user 1" exists in every database. A subscription created on a dev
+laptop would get attached to production's user 1. That actually happened during testing: a
+subscription created in a throwaway test DB was delivered to the dev server and attached to its
+user 1.
+
+**Level 2, instance: did THIS deployment create it?**
+
+Every object this app creates is tagged in its Razorpay `notes`:
+
+```ts
+// src/lib/instance.ts
+instanceNotes() = { app: 'backdrop', instance: getInstanceId() }
+
+orders.create({ …, notes: { ...instanceNotes(), productId, userId } })              // create-order
+subscriptions.create({ …, notes: { ...instanceNotes(), userId, email } })           // pass.ts
+plans.create({ …, notes: instanceNotes() })                                         // pass.ts
+```
+
+```ts
+getInstanceId():
+  APP_INSTANCE_ID (env)            if set: e.g. "prod", "staging", "dev-laptop"
+  else meta['instance_id']         generated once per database: "bd_" + 12 hex chars
+// so every database is automatically its own instance, with no configuration;
+// several servers sharing one database share the id
+```
+
+Every place that acts on a Razorpay object classifies it first:
+
+```ts
+ownershipOf(notes):
+  notes.instance == ours                      → 'ours'
+  notes.instance set, notes.app == 'backdrop' → 'other_instance'
+  notes.instance set, other app               → 'other_app'
+  no instance, but productId/userId/app       → 'legacy'      (created before tags existed)
+  nothing recognisable                        → 'other_app'
+```
+
+```ts
+// where it is enforced
+syncSubscription(id)     known local row → ours (always)
+  (every subscription.*) else require ownership == 'ours'; notes.userId alone is never trusted
+order.paid webhook       ownership == 'ours', or 'legacy' AND verify already recorded it here
+verify-payment           reject 'other_instance' / 'other_app' orders (400); 'legacy' accepted
+subscription/verify      the subscription row must belong to the logged-in user (unchanged)
+```
+
+Ignored events are still stored in `webhook_events` and answered with 200, so Razorpay doesn't
+retry them. The logs say why:
+
+```text
+[webhook] order.paid order_…: other_instance, ignored
+[pass] sub_…: other_instance subscription, ignored
+[pass] sub_…: legacy subscription, ignored
+```
+
+The scripts know about it too:
+
+```text
+pnpm webhooks       prints this instance's id; counts stored events for other instances' objects
+pnpm settlements    owner column (ours | other_instance | other_app | legacy) on every item.
+                    A bank deposit contains ALL payments of the account, so the ERP still gets
+                    every row; "not recorded locally" warnings only fire for ours/legacy rows
+```
+
+Tested with two servers (separate databases, both with a "user 1") on one Razorpay account: each
+ignored the other's `order.paid`, `subscription.charged` and verify calls, and a legacy untagged
+subscription was ignored by the instance that had no row for it.
+
+Recommendations:
+
+```text
+production     set APP_INSTANCE_ID=prod (readable in the Dashboard notes, stable if the DB is restored)
+everything     prefer separate Razorpay accounts or at least test vs live keys for prod vs dev;
+               the tag is the safety net when sharing is unavoidable (test mode usually is shared)
+webhooks       each instance registers its own URL; Razorpay fans every event out to all of them
+```
 
 ---
 
@@ -1111,7 +1214,7 @@ items_net_paise, balanced, simulated
 settlement_id, settlement_utr, settled_at, settled_date_ist,
 type, entity_id, payment_id, order_id, order_receipt, method, captured_at, currency,
 credit_paise, debit_paise, fee_paise, tax_paise, base_fee_paise, net_paise, net_inr, stage,
-kind (one_time | subscription | unknown), product_id, subscription_id, invoice_id, user_id, email,
+kind (one_time | subscription | unknown), owner (ours | other_instance | other_app | legacy), product_id, subscription_id, invoice_id, user_id, email,
 recorded_locally, simulated
 ```
 
@@ -1119,7 +1222,7 @@ recorded_locally, simulated
 
 ```text
 payment_id, order_id, captured_at, captured_date_ist, method, currency, amount_paise, fee_paise,
-tax_paise, base_fee_paise, expected_net_paise, expected_net_inr, stage, kind, product_id, subscription_id,
+tax_paise, base_fee_paise, expected_net_paise, expected_net_inr, stage, kind, owner, product_id, subscription_id,
 invoice_id, user_id, email, recorded_locally
 ```
 

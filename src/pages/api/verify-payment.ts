@@ -6,6 +6,7 @@ import type { APIRoute } from 'astro';
 export const prerender = false; // runs on the Node server
 import { findWallpaper } from '../../lib/products';
 import { recordPurchase } from '../../lib/purchases';
+import { ownershipOf } from '../../lib/instance';
 import {
   createDownloadToken,
   isValidPaymentSignature,
@@ -33,6 +34,11 @@ export const POST: APIRoute = async ({ request }) => {
   // The order's notes (set by create-order) are the source of truth, not the client.
   try {
     const order = await razorpay.orders.fetch(orderId);
+    // An order created by another deployment is not ours to unlock (legacy untagged orders are accepted).
+    const owner = ownershipOf(order.notes);
+    if (owner === 'other_instance' || owner === 'other_app') {
+      return json({ success: false, error: 'Order was not created by this shop.' }, 400);
+    }
     const product = findWallpaper(order.notes?.productId);
     if (!product) return json({ success: false, error: 'Order has no known product.' }, 400);
 
