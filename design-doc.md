@@ -87,6 +87,7 @@ src/pages/api/subscription/cancel.ts   Pass: cancel at period end
 src/pages/api/razorpay-webhook.ts      webhooks: subscription.* + order.paid
 
 scripts/webhooks.ts                 pnpm webhooks: inspect (read-only) / --register
+scripts/settlements.ts              pnpm settlements: reconciliation reports (read-only, json/csv)
 
 src/scripts/checkout.ts             browser: Buy + Subscribe flows
 src/scripts/login.ts                browser: login form
@@ -1012,3 +1013,227 @@ artist revenue share     split subscription_charges per period by downloads.list
 refunds                  razorpay.payments.refund(payment_id, { amount })
 Postgres                 swap db.ts; keep the same function signatures in auth.ts / pass.ts
 ```
+
+---
+
+## 13. Settlements and reconciliation reports (`pnpm settlements`)
+
+Razorpay doesn't pay each customer payment into your bank separately. Every few days (T+2 or so)
+it sends one lump **settlement**: the sum of the captured payments, minus refunds, minus Razorpay's
+fee (with GST). To reconcile, each bank credit must be traced back to the payments and invoices it
+covers.
+
+Reconciliation itself belongs to the admin or ERP. This app only produces **read-only, structured
+reports** that an ERP can import.
+
+### 13.1 Payment lifecycle
+
+```text
+stage      meaning                                        source of truth           who marks it
+captured   payment confirmed                              verify + webhooks         this app (purchases, subscription_charges)
+settled    included in a settlement, bank UTR known       Razorpay settlements API  pnpm settlements (this report)
+received   UTR seen on the bank statement                 bank statement            admin / ERP (out of scope)
+```
+
+The UTR (bank reference) is the join key between a Razorpay settlement and a bank statement line.
+The settlement's line items are the join between that bank line and individual payments,
+orders and invoices.
+
+### 13.2 Razorpay APIs used
+
+```ts
+razorpay.payments.all({ from, to, count, skip })        // captured payments in the range (fee, tax, order_id, invoice_id)
+razorpay.settlements.reports({ year, month, count, skip })  // GET /v1/settlements/recon/combined: one row per
+                                                        // settled entity (payment / refund / adjustment)
+                                                        // with settlement_id + settlement_utr
+razorpay.settlements.all({ from, to })                  // settlement totals: amount, fees, tax, utr, status
+razorpay.orders.fetch / invoices.fetch                  // only to classify payments missing locally (--no-enrich skips)
+```
+
+The recon API is queried per settlement **month**, from the first month of the range up to today.
+A payment captured near the end of the range settles a few days later.
+
+Amounts are integers in paise. Razorpay's `fee` is the total fee **including** GST, and `tax` is
+the GST part of it. So for each line item:
+
+```ts
+net = credit - debit - fee          // what this item adds to (or removes from) the bank deposit
+settlement.amount == Σ net(items)   // checked per settlement → balanced: true/false
+```
+
+### 13.3 Usage
+
+```sh
+pnpm settlements                                   # last 7 days (IST) → reports/<from>_<to>/
+pnpm settlements --from 2026-12-01 --to 2026-12-10
+pnpm settlements --format csv --out /srv/erp-inbox/razorpay/2026-12-10
+pnpm settlements --simulate                        # test mode: synthetic settlement setl_SIM… / UTR SIMULATED
+pnpm settlements --help
+```
+
+```text
+read-only        never writes to Razorpay or the app DB (opens SQLite read-only)
+dates            IST calendar days, because bank statements are in IST
+--simulate       test keys only. Razorpay never settles test payments, so this turns the captured
+                 payments in the range into one synthetic settlement (using their real test fee/tax),
+                 marked simulated=true everywhere, to build and test the ERP import before going live
+reports/         git-ignored: the files contain customer emails
+exit code        0 (warnings are listed in summary.json, not fatal)
+```
+
+### 13.4 Output files
+
+All files share a schema id (`backdrop.settlement-report/v1`) and use **fixed column orders**, so
+ERP import mappings don't break, even for empty reports. Money appears twice: `*_paise` (integer,
+exact) and `*_inr` (decimal string, e.g. `292.03`). Timestamps are ISO-8601 UTC, plus a
+`*_date_ist` day for matching bank statements.
+
+```text
+summary.json           totals + per-settlement {settlement_id, utr, amount_inr, balanced} + warnings
+settlements.csv/json   ONE ROW PER BANK CREDIT
+settlement_items.csv   ONE ROW PER SETTLED ENTITY (payment / refund / adjustment)
+in_transit.csv         captured payments not settled yet (expected in a later deposit)
+gst_summary.csv        Razorpay fee and GST per month (13.8)
+report.json            all of the above nested: settlements[].items[] + in_transit[] + gst_summary[]
+```
+
+`settlements.csv` columns:
+
+```text
+settlement_id, utr, status, created_at, settled_date_ist, item_count, payments_count, refunds_count,
+gross_credit_paise, debit_paise, fee_paise, tax_paise, base_fee_paise, amount_paise, amount_inr,
+items_net_paise, balanced, simulated
+```
+
+`settlement_items.csv` columns (Razorpay recon fields + links to this app):
+
+```text
+settlement_id, settlement_utr, settled_at, settled_date_ist,
+type, entity_id, payment_id, order_id, order_receipt, method, captured_at, currency,
+credit_paise, debit_paise, fee_paise, tax_paise, base_fee_paise, net_paise, net_inr, stage,
+kind (one_time | subscription | unknown), product_id, subscription_id, invoice_id, user_id, email,
+recorded_locally, simulated
+```
+
+`in_transit.csv` columns:
+
+```text
+payment_id, order_id, captured_at, captured_date_ist, method, currency, amount_paise, fee_paise,
+tax_paise, base_fee_paise, expected_net_paise, expected_net_inr, stage, kind, product_id, subscription_id,
+invoice_id, user_id, email, recorded_locally
+```
+
+Example, from a simulated test-mode run:
+
+```text
+settlements.csv
+setl_SIM20261211,SIMULATED,processed,…,4,4,0,29800,0,597,0,29203,292.03,29203,true,true
+
+settlement_items.csv (selected columns)
+pay_UAgszXLo0z6dR4  credit 100   fee 3    net 97     subscription  sub_UAgsSw0weVt1Fv
+pay_UAgi21rDzn28Af  credit 9900  fee 198  net 9702   one_time      saffron-orbs
+pay_UAO9ufMzaxYf4k  credit 4900  fee 98   net 4802   one_time      monsoon-dusk  recorded_locally=false
+```
+
+### 13.5 How the links to local records are made
+
+```ts
+for each payment_id:
+  purchases[payment_id or order_id]          → kind one_time, product_id, user_id, email
+  subscription_charges[payment_id]           → kind subscription, subscription_id, invoice_id, user_id
+  else (unless --no-enrich):
+    payment.invoice_id → invoices.fetch      → kind subscription, subscription_id   ⚠ not recorded locally
+    payment.order_id   → orders.fetch.notes  → kind one_time, product_id            ⚠ not recorded locally
+```
+
+`recorded_locally = false` on a payment that Razorpay captured means this app missed both the
+verify call and the webhook. Such payments are listed in `warnings`. They're the app-side
+reconciliation (Razorpay vs. app), separate from the bank-side one (settlement vs. bank).
+
+### 13.6 Suggested ERP workflow
+
+```text
+1. daily        pnpm settlements --format csv --out <erp inbox>/<date>
+2. per bank credit on the statement:
+                find settlements.csv row WHERE utr = statement.reference AND amount_inr = statement.amount
+                → mark that settlement "received"
+3. per invoice: for every settlement_items.csv row of that settlement_id
+                → match by order_id / order_receipt / invoice_id / payment_id
+                → mark the customer invoice "received"
+                → book the Razorpay fee split in two (13.8):
+                    base_fee_paise → expense (payment gateway charges)
+                    tax_paise      → GST input credit (asset), if claimable; otherwise expense too
+4. aging:       in_transit.csv rows older than the usual settlement delay → follow up with Razorpay
+5. exceptions:  balanced=false (adjustments, holds, disputes), recorded_locally=false (app missed an event)
+```
+
+Refunds and adjustments appear as items with a `debit` and a negative `net`. They reduce that
+day's deposit and must be booked against the original invoice (`payment_id` on the refund row).
+
+### 13.7 Caveats
+
+```text
+- the field meanings above (fee incl. GST, recon columns) come from Razorpay's docs and SDK types;
+  test mode has no settlements, so the first live run is the real check: every settlement should
+  come out balanced=true
+- payments on hold, disputes and instant (on-demand) settlements have their own entries and fields;
+  they show up as extra item types and may make a settlement unbalanced within a date range
+- settlements.all is filtered by settlement creation time; a range that cuts through a settlement
+  can show partial items (balanced=false). Use whole days around the deposit dates
+- the report is a snapshot: re-running later fills in settlements for payments that were in transit
+- optional automation: Razorpay sends a settlement.processed webhook. The app stores it (if enabled)
+  in webhook_events; an ERP job could react to it by running pnpm settlements for that day
+```
+
+### 13.8 GST on Razorpay fees (input tax credit)
+
+Razorpay reports the GST part of its fee separately at every level:
+
+```text
+payment            fee (incl. GST), tax (GST part)
+settlement item    fee, tax
+settlement         fees, tax
+```
+
+```ts
+fee      = 236          // ₹2.36 deducted by Razorpay
+tax      =  36          // ₹0.36 GST (18% of the base fee)
+base_fee = fee - tax    // ₹2.00
+```
+
+Accounting, when the GST is claimable as input tax credit:
+
+```text
+base_fee  → expense (payment gateway charges)
+tax       → GST input credit ledger (asset), offset against output GST
+            (only if NOT claimable, e.g. no GSTIN on Razorpay's invoice, does it become expense)
+```
+
+The credit is claimed against **Razorpay's GST tax invoice**, not against API data:
+
+```text
+- add your GSTIN in the Razorpay account settings, or the invoice is issued without it
+- Razorpay issues tax invoices for its fees (download from the Dashboard), with the
+  CGST+SGST / IGST split that the API's single tax total doesn't show
+- the invoice should appear in your GSTR-2A/2B; ITC is claimed from there
+```
+
+`gst_summary.csv` exists to cross-check that invoice:
+
+```ts
+// grouped by CAPTURE month (IST): Razorpay charges the fee when a payment is captured,
+// settled or not. Fees on refunds/adjustments ("other") go by settlement month.
+row = { month_ist, partial_month,
+        payments, gross_paise, payment_fee_paise, payment_tax_paise,
+        other_items, other_fee_paise, other_tax_paise,
+        total_fee_paise, total_tax_paise, base_fee_paise, total_tax_inr, base_fee_inr, simulated }
+partial_month = --from/--to don't cover the whole month → warning; compare whole months only
+```
+
+```sh
+pnpm settlements --from 2026-12-01 --to 2026-12-31 --format csv   # then: total_tax_inr ≈ GST on Razorpay's December invoice
+```
+
+Test mode reports `tax = 0`. Differences against the invoice usually come from refunds,
+adjustments or payments outside the range. Razorpay's invoice timing and the place-of-supply
+split are Razorpay's and your accountant's call; this report only adds up what the API returns.

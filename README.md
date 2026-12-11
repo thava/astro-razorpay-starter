@@ -40,6 +40,16 @@ pnpm webhooks --url https://<tunnel-or-domain>  # check a specific URL (changes 
 pnpm webhooks --url https://<tunnel-or-domain> --register   # create / add missing events
 ```
 
+## Settlement reports (for reconciliation in an ERP)
+
+```sh
+pnpm settlements --from 2026-12-01 --to 2026-12-10   # read-only → reports/<from>_<to>/*.csv|json
+pnpm settlements --simulate                          # test mode: synthetic settlement to try the import
+pnpm settlements --from 2026-12-01 --to 2026-12-31   # gst_summary.csv: Razorpay fee GST per month (ITC cross-check)
+```
+
+See design-doc.md §13 for the lifecycle (captured → settled → received), columns and ERP workflow.
+
 ## Flow (one-time purchase; see design-doc.md for the subscription flow)
 
 ```text
@@ -75,6 +85,7 @@ GET /api/download/:id?token=… ──▶ 4K SVG (403 if the token is bad, expir
 | `src/pages/api/subscription/*` | Pass: create, verify, cancel |
 | `src/pages/api/razorpay-webhook.ts` | Webhooks: `subscription.*` + `order.paid` purchase history |
 | `src/lib/purchases.ts` | One-time purchase history (verify + webhook) |
+| `scripts/settlements.ts` | `pnpm settlements`: settlement / reconciliation reports for ERPs (json + csv) |
 | `scripts/webhooks.ts` | `pnpm webhooks`: inspect webhook setup (read-only), `--register` to create |
 | `src/pages/login.astro`, `account.astro` | Login (static), account + downloads (SSR) |
 | `deploy/nginx.conf` | Production nginx: static first, Node fallback |

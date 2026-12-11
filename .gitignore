@@ -29,3 +29,6 @@ pnpm-debug.log*
 
 # local SQLite data (users, sessions, subscriptions)
 data/
+
+# generated reconciliation reports (contain customer data)
+reports/

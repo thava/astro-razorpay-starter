@@ -12,7 +12,8 @@
     "preview": "astro preview",
     "check": "astro check",
     "astro": "astro",
-    "webhooks": "node --env-file-if-exists=.env scripts/webhooks.ts"
+    "webhooks": "node --env-file-if-exists=.env scripts/webhooks.ts",
+    "settlements": "node --env-file-if-exists=.env scripts/settlements.ts"
   },
   "dependencies": {
     "@astrojs/node": "^11.2.0",
